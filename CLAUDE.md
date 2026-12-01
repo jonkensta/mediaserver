@@ -102,7 +102,7 @@ This repository contains configuration files and utilities for managing a Docker
 
 - **VPN Routing**: Deluge traffic routes through Gluetun VPN container using `network_mode: "service:gluetun"`
   - This affects reverse proxy setup: deluge's nginx config must set `upstream_app` to `gluetun` instead of `deluge`
-- **Reverse Proxy**: SWAG handles SSL termination and reverse proxying for 17 services (austin-calendar, bazarr, bookportal, deluge, foundryvtt, healthchecks, heimdall, jellyfin, kimai, memos, pihole, prowlarr, radarr, radioambulante, scrutiny, sonarr, whisker), plus the Authelia portal
+- **Reverse Proxy**: SWAG handles SSL termination and reverse proxying for 18 services (austin-calendar, bazarr, bookportal, deluge, foundryvtt, healthchecks, heimdall, jellyfin, kimai, memos, piano-trainer, pihole, prowlarr, radarr, radioambulante, scrutiny, sonarr, whisker), plus the Authelia portal
 - **Forward Auth**: Authelia sits in front of the browser-facing admin UIs via SWAG's `auth_request` snippets (see the Authelia section below). Jellyfin and FoundryVTT keep their native auth only.
 - **Two networks**: `frontend` (compose-managed) holds the internet-facing tier — swag and endlessh. `mediaserver` (external, shared with the pihole compose file) holds everything else. `swag` is the only container on both, bridging TLS termination to the backend. `endlessh` is frontend-only, so a compromise there cannot reach Deluge RPC, the \*arr APIs, or Gluetun's control server. This limits blast radius but is not auth: a proxy-conf without auth still exposes an admin UI.
 - **Service Communication**: Non-host-mode containers communicate via Docker DNS using container names
@@ -466,6 +466,27 @@ builds `./bookportal/app/mock-portal` (stdlib Python, read-only container,
 runs as nobody). Deploy with that repo's `deploy/deploy.sh`, the same pattern
 as whisker. The clone needs GitHub auth to fetch (agent forwarding, or this
 host's key once Bitwarden is unlocked).
+
+### Piano Trainer (sight-reading practice)
+
+Sight-reading trainer for the Roland piano (Web MIDI via a UM-ONE adapter) at
+`piano.jstarr.me`, behind Authelia. Source lives in a separate repo
+(`~/Source/piano-trainer` on pop-os). Its `deploy/deploy.sh` rsyncs the source
+to `/opt/mediaserver/piano-trainer/app` (with `--delete`) and runs
+`docker compose up -d --build piano-trainer`; nothing is fetched from GitHub
+on this host.
+
+- Bun server (`oven/bun:1.4.5-alpine`) serving the built app plus a small
+  JSON API (`/api/state`, `/api/results`, `/api/health`). SQLite at
+  `/opt/mediaserver/piano-trainer/data/piano.db` holds the skill model,
+  settings and every exercise result.
+- Runs as `1000:1000` (jstarr).
+- Web MIDI only works in a secure context, so it must be reached through
+  SWAG over HTTPS, never on a bare port.
+- DNS record: `cf-dns add piano`.
+- The laptop launcher (in the piano-trainer repo, `deploy/laptop/`) opens it
+  with `--autoplay-policy=no-user-gesture-required`, because MIDI input does
+  not count as a user gesture and the metronome would otherwise need a click.
 
 ### FoundryVTT
 

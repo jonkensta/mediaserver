@@ -462,6 +462,22 @@ services:
     networks:
       - mediaserver
 
+  # Piano Trainer: sight-reading practice over Web MIDI at piano.jstarr.me,
+  # behind Authelia. Source rsynced to ./piano-trainer/app by the piano-trainer
+  # repo's deploy/deploy.sh; SQLite in ./piano-trainer/data.
+  piano-trainer:
+    build: ./piano-trainer/app
+    image: piano-trainer:local
+    container_name: piano-trainer
+    user: "1000:1000"
+    environment:
+      - TZ=America/Chicago
+    volumes:
+      - ./piano-trainer/data:/data
+    restart: on-failure
+    networks:
+      - mediaserver
+
   # IBP website demo (ibp-backend + ibp-frontend from origin/main; see
   # ibp/VERSIONS). Reached only through swag + Authelia at ibp.jstarr.me.
   ibp-backend:
