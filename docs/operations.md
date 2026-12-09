@@ -62,7 +62,10 @@ cf-dns add <name> [target]   # CNAME <name>.jstarr.me -> target
 
 `add` creates a DNS-only CNAME to `home.jstarr.me` by default; run it
 whenever a new SWAG subdomain needs a record. It refuses to overwrite an
-existing record.
+existing record. That default target must itself already point at the
+server: cloudflare-ddns keeps only `jstarr.me` up to date, so check
+`home.jstarr.me` in `cf-dns list` on a new zone or server. The zone is
+fixed in the script (`ZONE`).
 
 The scoped API token (Zone.DNS:Edit + Zone.Zone:Read) is read from, in
 order:

@@ -17,6 +17,28 @@ This README covers bootstrapping a fresh host. Everything else is in
 - [docs/services.md](docs/services.md): notes per service
 - [docs/operations.md](docs/operations.md): runbooks for the utility scripts
 
+## 0. What is specific to the original server
+
+The tracked files describe one machine. On other hardware, or another
+domain, change these **in the repo** first (the server must match it):
+
+- **DAS drives**: the filesystem UUIDs and mount lines in
+  `host/etc/systemd/system/mount-das.service`, the branch list in
+  `mergerfs.service`, the drive ids in `host/etc/smartd.conf`, and
+  scrutiny's `devices:` in `stacks/mediaserver/docker-compose.yml` (which
+  also lists the original root NVMe). Wrong UUIDs make mount-das use up its
+  retries; a missing device makes compose fail.
+- **Relay**: `/dev/ttyUSB0` in `mount-das.service` (its `dev-ttyUSB0.device`
+  dependency and `--relay-device`).
+- **GPU**: jellyfin's `/dev/dri` device. Drop it on a host without one.
+- **Domain** `jstarr.me`: SWAG's `URL` and `EMAIL`, FoundryVTT's hostname,
+  Memos' URL and cloudflare-ddns' `DOMAINS` in the compose file; the
+  cookie domain, access rules, redirect and OIDC URLs in
+  `authelia/configuration.yml`; the proxy confs; `ZONE` in `cf-dns`; and
+  the notification addresses in the drain-branch units. Changing only
+  SWAG's `site-confs/default.conf` does not move the stack to another
+  domain.
+
 ## 1. Packages
 
 ```bash
@@ -24,12 +46,17 @@ sudo pacman -S python-pyudev python-pyserial
 ```
 
 The host also needs Docker with the compose plugin, mergerfs, smartmontools
-and NUT, plus `git` and `python` for `./deploy`.
+and NUT, plus `git`, `python` and `openssl`. Start Docker now: the steps
+below run containers to generate secrets, and `./deploy` validates with it.
+
+```bash
+sudo systemctl enable --now docker.service
+```
 
 ## 2. Users and groups
 
-The compose files hardcode PUID/PGID `1012` for the `media` user, so create
-it with that id (or change every `PUID`/`PGID`/`user:` in the compose files):
+Most services run as PUID/PGID or `user:` `1012`, the `media` user, so
+create it with that id (or change every `1012` in the compose files):
 
 ```bash
 sudo groupadd -g 1012 media
@@ -41,6 +68,9 @@ id media    # uid=1012(media) gid=1012(media)
 sudo usermod -aG media,docker "$USER"   # then log out and back in
 ```
 
+Several of the separately deployed apps run as `1000:1000` instead (see
+[docs/services.md](docs/services.md)).
+
 ## 3. Mountpoints
 
 `mount-das.service` mounts the data drives; there are no `/etc/fstab`
@@ -48,8 +78,10 @@ entries for them.
 
 ```bash
 sudo mkdir -p /mnt/00 /mnt/01 /mnt/02 /mnt/05 /mnt/merged
-sudo chown media:media /mnt/00 /mnt/01 /mnt/02 /mnt/05 /mnt/merged
 ```
+
+These are only the empty mountpoints. The data filesystems themselves are
+set up in step 6, once they are mounted.
 
 **Never create anything under `/mnt/merged` while the pool is not mounted**:
 the containers' binds rely on those paths being absent then (see
@@ -106,17 +138,28 @@ pasted in, do not do this: follow the
 instead.
 
 **Authelia.** See [docs/network.md](docs/network.md#authelia-forward-auth-and-2fa)
-for what each file is.
+for what each file is. The container runs as `1012:1012`, so every file
+here must be group `media` (the setgid directory sees to that) and group
+readable; secrets are 0640, nothing is world-readable.
 
-- Create `/opt/mediaserver/authelia/secrets/` (mode 0750, group media)
-  holding `jwt_secret`, `session_secret` and `storage_encryption_key`, each
-  a random value from
-  `docker run --rm authelia/authelia:4.39 authelia crypto rand --length 64`.
-- Create `smtp_password` (the Fastmail app password) and the `oidc/` files
-  (`hmac_secret`, `jwks_rsa.key`, `memos_client_secret.digest`).
-- Every secret file is mode 0640, group media.
-- Create `users_database.yml` from
-  `stacks/mediaserver/authelia/users_database.yml.example`.
+```bash
+cd /opt/mediaserver/authelia
+install -d -g media -m 2750 secrets oidc
+(umask 027
+ for f in jwt_secret session_secret storage_encryption_key; do
+   openssl rand -hex 64 | tr -d '\n' > "secrets/$f"
+ done)
+
+# Authelia reads and rewrites the user database: group media, writable.
+install -g media -m 0660 ~/Source/mediaserver/stacks/mediaserver/authelia/users_database.yml.example \
+  users_database.yml
+# now replace the YOUR_* values (the hash: see docs/network.md)
+```
+
+- `smtp_password` (the Fastmail app password) and the `oidc/` files
+  (`hmac_secret`, `jwks_rsa.key`, `memos_client_secret.digest`): create
+  them under `umask 027` too, so they come out 0640, group media. How to
+  generate each is in [docs/network.md](docs/network.md#files).
 
 Authelia refuses to start on any config error, so a mistake fails loudly.
 
@@ -140,13 +183,12 @@ Authelia refuses to start on any config error, so a mistake fails loudly.
     | sudo install -D -o "$USER" -m 600 /dev/stdin /etc/mediaserver/gluetun-api-key
   ```
 
-- `/etc/nut/upsmon.conf` with its additions (see
-  [docs/power.md](docs/power.md#upsmonconf-is-not-in-the-repo)).
+- NUT's `upsd.users` and `upsmon.conf`, which hold the upsd password (see
+  [docs/power.md](docs/power.md#a-fresh-host)).
 
-## 6. First deploy
+## 6. First deploy and first start
 
 ```bash
-sudo systemctl enable --now docker.service
 docker network create mediaserver   # shared with the pihole stack
 ./deploy
 ```
@@ -156,23 +198,61 @@ docker network create mediaserver   # shared with the pihole stack
 items: the proxy confs wait for swag to run (they are tested with `nginx -t`
 inside it), and `mediaserver.service` is not running yet to be reloaded.
 
-Enable the services and start the stack. Starting `mediaserver.service`
-pulls in mergerfs and mount-das, which powers the DAS on.
+Start the services that do not need the pool, then bring the pool up on its
+own. Do not enable `mediaserver.service` yet: mount-das starts it as soon
+as the DAS is up if it is enabled, before the pool is ready for it.
+
+```bash
+sudo systemctl enable --now docker-compose@pihole.service smartd.service nut.target
+sudo systemctl start mergerfs.service    # powers the DAS on, mounts branches and pool
+mountpoint /mnt/merged                   # must say "/mnt/merged is a mountpoint"
+```
+
+Only now, with the pool mounted, prepare the data filesystems. The
+containers that mount the pool need `Movies`, `TV` and `Downloads` to exist,
+and new filesystems are owned by root:
+
+```bash
+sudo chown media:media /mnt/00 /mnt/01 /mnt/02 /mnt/05   # the mounted roots
+sudo install -d -o media -g media /mnt/merged/{Movies,TV,Downloads}
+# Drives carried over from another host with other ids: also
+#   sudo chown -R media:media /mnt/00 /mnt/01 /mnt/02 /mnt/05
+```
+
+The compose file builds several images on this host and binds files that
+the other repos provide. Put each in place before the stack starts, or
+`docker compose up` fails (a missing file bind such as `./ibp/nginx.conf`
+is created as an empty directory, which breaks its container):
+
+- `whisker/app`, `austin-calendar/app`, `bookportal/app`: clones of their
+  repos;
+- `piano-trainer/app`, `health/app`, `radioambulante/site` and
+  `radioambulante/conf/default.conf`: copied there by those repos' deploy
+  scripts;
+- `ibp/backend`, `ibp/frontend` and `ibp/nginx.conf`: the IBP website demo.
+
+See [docs/services.md](docs/services.md) for each. Then enable and start
+the stack:
 
 ```bash
 sudo systemctl enable mount-das.service mergerfs.service mediaserver.service
-sudo systemctl enable --now docker-compose@pihole.service smartd.service nut.target
 sudo systemctl start mediaserver.service
 ```
 
 ## 7. After the first start
 
-- **SWAG**: set your domain in
-  `/opt/mediaserver/swag/nginx/site-confs/default.conf`, and the Cloudflare
-  credentials for DNS validation in `/opt/mediaserver/swag/dns-conf/cloudflare.ini`.
-  See the [SWAG documentation](https://docs.linuxserver.io/general/swag/).
+- **SWAG** gets its certificate by DNS validation, so its first start fails
+  to: it only writes its config tree. Put the scoped Cloudflare token in
+  `/opt/mediaserver/swag/dns-conf/cloudflare.ini` (the
+  `dns_cloudflare_api_token` line; `sudoedit`, the file is media's), then
+  `docker restart swag` and watch `docker logs -f swag` until it reports
+  the server ready. See the
+  [SWAG documentation](https://docs.linuxserver.io/general/swag/).
 - Run `./deploy` again: with swag up it installs and tests the proxy confs.
-- Create a DNS record for each subdomain: `cf-dns add <name>`.
+- Create a DNS record for each subdomain: `cf-dns add <name>`. The default
+  target, `home.jstarr.me`, must already point at this server
+  (cloudflare-ddns keeps only `jstarr.me` itself up to date): check with
+  `cf-dns list`.
 - **Deluge scripts**: create the venv they need inside the container, then
   `./deploy` copies the scripts in:
 
