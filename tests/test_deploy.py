@@ -1050,10 +1050,13 @@ def test_parse_dotenv_follows_compose_quoting():
         export B="dq \\" \\\\ \\$z"
         C=plain #comment
         D="unterminated
+        E='a\\'b'
+        F='x\\\\'
+        G='x\\'
         """)
     got = {k: v for k, _, v in deploy.parse_dotenv(text)}
     assert got == {"A": "lit $x #y", "B": "dq \" \\ $z", "C": "plain",
-                   "D": None}
+                   "D": None, "E": "a'b", "F": "x\\\\", "G": None}
 
 
 # --------------------------------------------------------------------------

@@ -25,6 +25,12 @@ class DotenvValueTests(unittest.TestCase):
         self.assertEqual(self.value("CLOUDFLARE_API_TOKEN='a$b #c \"d\" \\n'\n"),
                          'a$b #c "d" \\n')
 
+    def test_single_quotes_follow_compose_escapes(self):
+        # What docker compose 5.8 reads for each (checked by hand).
+        for raw, want in [("'a\\'b'", "a'b"), ("'x\\\\'", "x\\\\"),
+                          ("'x\\\\\\'y'", "x\\\\'y"), ("'x\\'", None)]:
+            self.assertEqual(self.value(f"CLOUDFLARE_API_TOKEN={raw}\n"), want, raw)
+
     def test_double_quotes_take_escapes(self):
         self.assertEqual(self.value('CLOUDFLARE_API_TOKEN="it\'s \\"q\\" \\$x \\\\ $$y"\n'),
                          'it\'s "q" $x \\ $y')

@@ -55,6 +55,20 @@ def token_from_bitwarden():
     return None
 
 
+def single_quoted(raw):
+    """compose's 'single' quoting: literal, except that a quote after an odd
+    number of backslashes is escaped, and \\' reads as '."""
+    i = 1
+    while (i := raw.find("'", i)) != -1:
+        j = i - 1
+        while j > 0 and raw[j] == "\\":
+            j -= 1
+        if (i - 1 - j) % 2 == 0:
+            return raw[1:i].replace("\\'", "'")
+        i += 1
+    return None
+
+
 def dotenv_value(path, name):
     """Return NAME's value from a docker compose .env file, or None.
 
@@ -72,8 +86,7 @@ def dotenv_value(path, name):
             continue
         val = val.strip()
         if val[:1] == "'":
-            end = val.find("'", 1)
-            return val[1:end] if end > 0 else None
+            return single_quoted(val)
         if val[:1] == '"':
             out, i = [], 1
             while i < len(val):
