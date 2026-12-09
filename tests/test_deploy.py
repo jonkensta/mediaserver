@@ -133,6 +133,9 @@ if name == "docker":
                              "the Docker daemon socket\n")
             sys.exit(1)
         if (state / "running" / args[-1]).exists():
+            if (state / "docker-stops-after-inspect" / args[-1]).exists():
+                # The operator stops dockerd right after this check.
+                (state / "units" / "docker.service").write_text("inactive\n")
             if "config-hash" in " ".join(args):
                 p = state / "container-hash"
                 print(p.read_text().strip() if p.exists() else "h1")
@@ -1348,6 +1351,21 @@ def test_nginx_failure_rolls_back_and_aborts(synced):
     assert stashed.read_text() == "server {}\n"
     assert synced.effects(calls) == ["exec swag nginx -t", "exec swag nginx -t"]
     assert synced.installed("/etc/smartd.conf").read_bytes().endswith(b"# drift\n")
+
+
+def test_confs_are_rolled_back_when_nginx_t_cannot_run(synced):
+    # dockerd stops after swag was found running: the confs written since
+    # are untested and must not stay live (a re-run would see them in sync).
+    old_conf = synced.installed(CONF).read_bytes() + b"# drift\n"
+    synced.installed(CONF).write_bytes(old_conf)
+    (synced.state / "docker-stops-after-inspect").mkdir()
+    (synced.state / "docker-stops-after-inspect/swag").touch()
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "nginx -t could not run" in out
+    assert "rolled back" in out
+    assert synced.installed(CONF).read_bytes() == old_conf
+    assert synced.effects(calls) == []
 
 
 def test_failed_conf_write_rolls_back_the_ones_already_written(synced):

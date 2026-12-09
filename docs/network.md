@@ -50,7 +50,7 @@ proxies each `<name>.jstarr.me` to its container. Documentation:
   `stacks/mediaserver/swag/nginx/proxy-confs/*.conf` and installed to
   `/opt/mediaserver/swag/nginx/proxy-confs/` by `./deploy`, which tests them
   with `nginx -t` inside swag before anything else is installed, rolls them
-  back if it fails, and reloads nginx afterwards (see [deploy.md](deploy.md)).
+  back if it fails or cannot run, and reloads nginx afterwards (see [deploy.md](deploy.md)).
   Do not copy the `*.conf.sample` files by hand: write or edit the conf in
   the repo and deploy it.
 - `./deploy --diff` reports any `*.conf` in that directory that the repo

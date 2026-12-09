@@ -152,7 +152,8 @@ record it, paste it into a review or a chat, or pipe it to a file.
    - then asks for the sudo password (`sudo -v`) once, before anything is
      written.
 3. Installs the proxy confs first and tests them with `nginx -t` inside
-   swag. If that fails, it restores the old confs (moving new ones into the
+   swag. If that fails, or cannot run (dockerd stopped meanwhile), it
+   restores the old confs (moving new ones into the
    backup run's `rejected/` directory) and aborts before installing anything
    else. If swag is not running the proxy confs are not installed.
 4. Installs the other files:

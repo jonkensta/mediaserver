@@ -1374,12 +1374,18 @@ class Deploy:
         except (Fail, OSError) as err:
             failure = f"installing the proxy confs stopped: {err}"
         if failure is None:
-            ok, out = nginx_test()
+            try:
+                ok, out = nginx_test()
+            except Fail as err:
+                # e.g. dockerd stopped since swag was found running: the new
+                # confs are untested, and must not stay live as if in sync.
+                ok, out, failure = False, "", f"nginx -t could not run: {err}"
             if ok:
                 self.changed.update(e.target for e in confs)
                 return
-            say(self.red(out))
-            failure = "nginx -t rejected the new proxy confs"
+            if out:
+                say(self.red(out))
+            failure = failure or "nginx -t rejected the new proxy confs"
         say(f"{failure}: restoring the previous proxy confs")
         unrestored = []
         for e in written:  # each one on its own: one failure stops none
@@ -1392,15 +1398,18 @@ class Deploy:
             except (Fail, OSError) as err:
                 unrestored.append(e.target)
                 say(f"  COULD NOT restore {e.target}: {err}")
-        ok, out = nginx_test()
+        try:
+            ok, out = nginx_test()
+            after = "ok" if ok else "STILL FAILING, fix swag by hand"
+        except Fail as err:
+            ok, out, after = True, "", f"not run ({err})"
         if not ok:
             say(self.red(out))
         raise Fail(failure + "; they were rolled back and nothing else was "
                    "installed. "
                    + (f"NOT rolled back (old copies in {BACKUP_DIR}): "
                       + ", ".join(unrestored) + ". " if unrestored else "")
-                   + "nginx -t after the rollback: "
-                   + ("ok" if ok else "STILL FAILING, fix swag by hand"))
+                   + "nginx -t after the rollback: " + after)
 
     def act(self, argv, why):
         cmd = shlex.join(str(a) for a in argv)
