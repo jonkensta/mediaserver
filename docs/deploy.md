@@ -64,6 +64,23 @@ double quotes with `\\`, `\"` and `\$`). Two values have extra limits:
   its percent-encoded form (`.env.example` shows how to append it from a
   hidden prompt).
 
+### Changing a secret
+
+The `.env` and secret files are not deployed files, so `./deploy` does not
+notice a change to one and runs no follow-up for it. Apply it yourself:
+
+- `/opt/mediaserver/.env`: `sudo systemctl reload mediaserver.service`
+  (compose recreates the containers whose environment changed). Only while
+  the pool is mounted and no drain-branch run is active or needs attention
+  (see [storage.md](storage.md#5-drain-branch-retiring-a-disk)).
+- `/opt/pihole/.env`: `sudo systemctl reload docker-compose@pihole.service`
+  (this also pulls newer images).
+- An Authelia secret file: `docker restart authelia` (it reads them at
+  start). Never replace `storage_encryption_key`.
+- `GLUETUN_API_KEY` has a second copy in `/etc/mediaserver/gluetun-api-key`
+  for `update-deluge-port`: change both, then reload, or gluetun and the
+  script disagree.
+
 `.gitignore` excludes `.env`, `stacks/mediaserver/authelia/users_database.yml`
 and `stacks/mediaserver/authelia/secrets/`. Never commit a real credential,
 token or email address: placeholders only.
@@ -303,10 +320,6 @@ same way and `sudo systemctl reload docker-compose@pihole.service`. The
 `.env` and secret files can stay: the old files do not read them. This is
 an emergency exit, so `./deploy --diff` shows drift afterwards; fix the
 problem in the repo and deploy again.
-
-`update-deluge-port` still reads the Gluetun key from
-`/etc/mediaserver/gluetun-api-key`, a second copy of `GLUETUN_API_KEY`; keep
-both in step if the key changes.
 
 ## Tests
 
