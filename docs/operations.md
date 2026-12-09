@@ -66,8 +66,9 @@ order:
 
 1. `$CLOUDFLARE_API_TOKEN`;
 2. the Bitwarden item `dash.cloudflare.com`, hidden field `dns-edit-token`,
-   only when the vault is already unlocked (it never prompts);
-3. `/etc/mediaserver/cloudflare-api-token`;
+   only when the `bw-session` helper and `bw` are installed and the vault is
+   already unlocked (it never prompts; otherwise this step is skipped);
+3. `/etc/mediaserver/cloudflare-api-token` (skipped if unreadable or empty);
 4. `CLOUDFLARE_API_TOKEN` in `/opt/mediaserver/.env` (the same token the
    cloudflare-ddns service uses).
 

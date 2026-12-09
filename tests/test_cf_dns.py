@@ -2,9 +2,11 @@
 
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "host/usr/local/bin/cf-dns"
@@ -66,6 +68,37 @@ class DotenvValueTests(unittest.TestCase):
 
     def test_missing_variable_is_none(self):
         self.assertIsNone(self.value("OTHER='x'\n"))
+
+
+class GetTokenTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.token_file = self.dir / "cloudflare-api-token"
+        self.env_file = self.dir / ".env"
+        self.env_file.write_text("CLOUDFLARE_API_TOKEN='from-env'\n")
+        patches = {"TOKEN_FILE": str(self.token_file), "ENV_FILE": str(self.env_file),
+                   "token_from_bitwarden": lambda: None}
+        for name, value in patches.items():
+            old = getattr(cf_dns, name)
+            setattr(cf_dns, name, value)
+            self.addCleanup(setattr, cf_dns, name, old)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLOUDFLARE_API_TOKEN", None)
+
+    def test_token_file_wins_over_env(self):
+        self.token_file.write_text("from-file\n")
+        self.assertEqual(cf_dns.get_token(), "from-file")
+
+    def test_empty_token_file_falls_through_to_env(self):
+        self.token_file.write_text("\n")
+        self.assertEqual(cf_dns.get_token(), "from-env")
+
+    def test_missing_token_file_falls_through_to_env(self):
+        self.assertEqual(cf_dns.get_token(), "from-env")
 
 
 if __name__ == "__main__":

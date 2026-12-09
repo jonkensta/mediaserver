@@ -7,9 +7,10 @@ Usage:
                                   # (default target: home.jstarr.me, DNS-only)
 
 The API token is read from, in order: $CLOUDFLARE_API_TOKEN; the Bitwarden
-item dash.cloudflare.com, hidden field dns-edit-token (only when a live
-bw-session key exists - a locked vault is silently skipped, never prompted);
-/etc/mediaserver/cloudflare-api-token; or CLOUDFLARE_API_TOKEN in
+item dash.cloudflare.com, hidden field dns-edit-token (only when the
+bw-session helper and bw are installed and the vault is unlocked - otherwise
+it is silently skipped, never prompted); /etc/mediaserver/cloudflare-api-token
+(skipped if unreadable or empty); or CLOUDFLARE_API_TOKEN in
 /opt/mediaserver/.env (the compose secrets file, which the cloudflare-ddns
 service needs regardless). It is a scoped token (Zone.DNS:Edit +
 Zone.Zone:Read) and never appears on a command line or in output.
@@ -132,7 +133,9 @@ def get_token():
         return tok
     try:
         with open(TOKEN_FILE) as f:
-            return f.read().strip()
+            tok = f.read().strip()
+        if tok:  # an empty file falls through to the .env
+            return tok
     except OSError:
         pass
     try:
