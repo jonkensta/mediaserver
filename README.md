@@ -30,14 +30,18 @@ sudo mkdir -p /opt/mediaserver/{radarr,sonarr,bazarr,prowlarr,deluge,heimdall,je
 sudo mkdir -p /opt/mediaserver/kimai/{data,plugins,mysql}
 sudo mkdir -p /opt/pihole/config
 
-# Copy the compose files to their respective destinations, naming them docker-compose.yml
-sudo cp stacks/mediaserver/docker-compose.yml /opt/mediaserver/docker-compose.yml
-sudo cp stacks/pihole/docker-compose.yml /opt/pihole/docker-compose.yml
-
 # Set permissions
 sudo chown -R media:media /opt/mediaserver
 sudo chown -R media:media /opt/pihole
 ```
+
+Do not copy the compose files yet. They read their credentials from a `.env`
+beside them, which must exist first: see [Credentials](#credentials). On a
+host that still runs hand-edited compose files with the credentials pasted in,
+run `tools/migrate-secrets` **before** anything replaces those files, or the
+credentials in them are lost. Then install the compose files (and everything
+else under `stacks/` and `host/`) with `./deploy`, which refuses to install a
+compose file whose `.env` is missing.
 
 ## Utility Scripts
 
@@ -130,9 +134,12 @@ sudo nano /opt/mediaserver/foundryvtt/secrets.json
 
 The compose files hold no credentials: they read `${VAR}` from a `.env`
 beside them on the host (`/opt/mediaserver/.env`, `/opt/pihole/.env`, mode
-0600). Copy `stacks/mediaserver/.env.example` and `stacks/pihole/.env.example`
-there and fill them in (or run `tools/migrate-secrets` once to pull the values
-out of hand-edited compose files). They cover:
+0600). Create these before the compose files are installed or any stack is
+started. On a fresh host, copy `stacks/mediaserver/.env.example` and
+`stacks/pihole/.env.example` there and fill them in. On a host still running
+the old hand-edited compose files, run `tools/migrate-secrets` on the host
+first, while those files still hold the values; it writes the `.env` files and
+the Authelia secret files, and leaves the compose files alone. They cover:
 - PiHole admin password (`PIHOLE_PASSWORD`, set as `FTLCONF_webserver_api_password`)
 - VPN credentials (`OPENVPN_USER`, `OPENVPN_PASSWORD`)
 - Gluetun control-server API key (`GLUETUN_API_KEY`) — the
