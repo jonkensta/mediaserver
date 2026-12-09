@@ -598,6 +598,32 @@ def extras(host, entries):
     return found
 
 
+# Files docker compose would pick up in a stack directory besides (or
+# instead of) docker-compose.yml: the units run compose there without -f.
+SHADOW_COMPOSE = ["compose.yaml", "compose.yml", "docker-compose.yaml",
+                  "compose.override.yaml", "compose.override.yml",
+                  "docker-compose.override.yaml", "docker-compose.override.yml"]
+
+
+def shadow_compose_files(host):
+    """{stack: [paths]} of files that would make the stack's unit run a
+    different configuration from the docker-compose.yml deploy validates."""
+    found = {}
+    for stack, base in STACKS.items():
+        hits = [f"{base}/{n}" for n in SHADOW_COMPOSE
+                if os.path.lexists(host.path(f"{base}/{n}"))]
+        if hits:
+            found[stack] = hits
+    return found
+
+
+def say_shadows(shadows):
+    for stack, paths in shadows.items():
+        for p in paths:
+            say(f"shadow   {p} (compose reads it instead of, or on top of, "
+                f"{STACKS[stack]}/docker-compose.yml; move it away by hand)")
+
+
 def decode(data):
     return data.decode("utf-8", errors="replace")
 
@@ -668,12 +694,14 @@ def do_diff(host, entries, red):
     extra = extras(host, entries)
     for x in extra:
         say(f"extra    {x} (not in the repo; left alone)")
+    shadows = shadow_compose_files(host)
+    say_shadows(shadows)
     counts = {}
     for e in entries:
         counts[e.status] = counts.get(e.status, 0) + 1
     summary = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
     say(f"\n{summary}, {len(extra)} extra")
-    drift = extra or leftovers or any(e.status in ("changed", "new", "mode")
+    drift = extra or leftovers or shadows or any(e.status in ("changed", "new", "mode")
                                       for e in entries)
     return 1 if drift else 0
 
@@ -932,6 +960,15 @@ class Deploy:
                 say(describe(e))
         for x in extras(self.host, self.entries):
             say(f"extra    {x} (not in the repo; left alone)")
+        shadows = shadow_compose_files(self.host)
+        say_shadows(shadows)
+        blocked = [s for s in shadows if any(
+            e.target in (STACKS[s] + "/docker-compose.yml", AUTHELIA_CONFIG
+                         if s == "mediaserver" else None) for e in todo)]
+        if blocked:
+            raise Fail("refusing to install: the units would not run the "
+                       "validated compose file while the shadow file(s) "
+                       "above exist; nothing was installed")
         self.leftovers = load_leftovers(self.host)
         for t in sorted(self.leftovers):
             say(f"pending  {t} (follow-ups left over from an earlier run)")

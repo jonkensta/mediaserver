@@ -1229,6 +1229,28 @@ def test_deferred_mediaserver_reload_is_redone_by_the_next_run(synced):
     assert "sudo systemctl reload mediaserver.service" in synced.effects(calls)
 
 
+@pytest.mark.parametrize("name", ["compose.yaml", "docker-compose.override.yml"])
+def test_shadowing_compose_file_blocks_its_stack(synced, name):
+    shadow = synced.root / "opt/pihole" / name
+    shadow.write_text("services: {}\n")
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert f"shadow   /opt/pihole/{name}" in out
+    synced.drift("/opt/pihole/docker-compose.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "nothing was installed" in out
+    assert synced.effects(calls) == []
+    assert shadow.exists()
+    # Other stacks still deploy.
+    shadow.rename(synced.tmp / name)
+    synced.run()
+    shadow.parent.joinpath(name).write_text("services: {}\n")
+    synced.drift(CONF)
+    rc, out, _ = synced.run()
+    assert rc == 0, out
+
+
 def test_proxy_confs_wait_for_swag(synced):
     (synced.state / "running/swag").unlink()
     synced.drift(CONF)
