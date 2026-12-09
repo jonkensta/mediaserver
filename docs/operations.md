@@ -165,7 +165,11 @@ made before hardlinks were set up (see
 [storage.md](storage.md#2-mergerfsservice-one-pool-at-mntmerged)).
 
 Candidates are shortlisted by size and then **compared byte-for-byte**
-before anything is touched; size alone is not a match.
+before anything is touched; size alone is not a match. `--fast-verify`
+compares only the head, the tail and sampled blocks (about 24 MB per file)
+instead: two same-size files that differ only outside the samples would be
+taken for identical. Use the default full comparison unless you accept
+that.
 
 Safety behaviour:
 
@@ -179,21 +183,23 @@ Safety behaviour:
   copy.
 - Per-pair error handling: a failure is reported and the run continues,
   ending with a summary and a non-zero exit.
-- Branches come from mergerfs' own `user.mergerfs.srcmounts`, falling back
-  to `/mnt/0[0-7]`.
+- Branches come from mergerfs' own `user.mergerfs.srcmounts`, with no
+  fallback: it refuses to run unless `/mnt/merged` is mounted.
 
 ```bash
 # Dry run (safe, default)
 mergerfs-hardlink-downloads
 
-# Execute: stop the stack first, fix ownership after
+# Execute: stop the stack first (mergerfs stays mounted: it needs the pool),
+# run it as root (the library directories are media's and not
+# group-writable), fix ownership after
 sudo systemctl stop mediaserver.service
-mergerfs-hardlink-downloads --execute
+sudo mergerfs-hardlink-downloads --execute
 sudo chown -R media:media /mnt/00 /mnt/01 /mnt/02 /mnt/05
 sudo systemctl start mediaserver.service
 
 # Clean up leftover .hlnk_tmp files from an interrupted run
-mergerfs-hardlink-downloads --clean-tmp
+sudo mergerfs-hardlink-downloads --clean-tmp
 ```
 
 `--no-verify` restores the old size-only matching. **Do not use it**: two
@@ -211,14 +217,37 @@ journalctl -u drain-branch.service       # nightly progress
 
 ## rebalance-branches
 
-Moves whole top-level items (`Movies/<dir>`, `TV/<dir>`, `Downloads/<item>`)
-from over-full branches to a target branch until every branch is at roughly
-the same percent used. Items joined by hardlinks move together in one
-`rsync -aHAX` run; a group whose links cannot all be accounted for, or with
-any item already on the target, is skipped. A no-op `rsync -aHAXn` verify
-pass must report nothing before any source is deleted, and free space on the
-target is checked before each group. Dry run by default (`--execute` to
-move); run it as root with the stack stopped. Nothing schedules it.
+Works on the branches directly, in two modes. Both scan the top-level items
+of `Movies`, `TV`, `Downloads` and `Music` on each branch.
+
+- **Rebalance** (`--sources <branches> --target <branch>`): moves whole
+  items (`Movies/<dir>`, `TV/<dir>`, `Downloads/<item>`, `Music/<item>`)
+  from the sources to the target until every branch is at roughly the same
+  percent used.
+- **Consolidate** (`--consolidate --sources <every branch>`): merges each
+  item that is split across branches onto the branch holding most of it. A
+  fragment file identical to the copy already there is deleted from the
+  source (that is the stale-duplicate cleanup; identical is judged by
+  sampled blocks, after path, name and size already match); a group with
+  any differing collision is skipped.
+
+Items joined by hardlinks move together in one `rsync -aHAX` run; a group
+whose links cannot all be accounted for, or (rebalance) with any item
+already on the target, is skipped. A no-op `rsync -aHAXn` verify pass must
+report nothing before any source is deleted, and free space on the target
+is checked before each group. Nothing schedules it.
+
+Dry run by default. `--execute` needs root, `mediaserver.service`
+stopped, `/mnt/merged` **unmounted** and every named branch mounted; it
+refuses otherwise. Stopping `mergerfs.service` does all three (the stack
+stops with it, and the branches stay mounted by `mount-das.service`):
+
+```bash
+rebalance-branches --sources /mnt/00 /mnt/01 --target /mnt/05     # dry run
+sudo systemctl stop mergerfs.service
+sudo rebalance-branches --sources /mnt/00 /mnt/01 --target /mnt/05 --execute
+sudo systemctl start mediaserver.service     # brings mergerfs back too
+```
 
 ## UPS
 
