@@ -77,8 +77,9 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
   (the template filter parses comments). Never replace Authelia's
   `storage_encryption_key`.
 - **When removing Deluge torrents, filter on a column, never the whole
-  line** (`awk -F'\t' '$6 ~ /not registered/'`, not `grep`): a release
-  named "Not.Registered.2024" would otherwise lose its data. Preview with
+  line** (`awk -F'\t' '$6 ~ /not registered/'`, not `grep`): a torrent
+  whose *name* contains "not registered" would otherwise match and lose its
+  data. Preview with
   `--dry-run` first. Never use `mergerfs-hardlink-downloads --no-verify`.
 - **This is a public repo: never commit a real credential, token or email
   address.** Secrets live only on the server (`.env` files, Authelia secret

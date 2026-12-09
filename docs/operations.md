@@ -133,8 +133,8 @@ update, a compose change) loses them: `./deploy --diff` then shows them as
   stdin.
 
 **Filter on a column, never the whole line.** `grep "not registered"` also
-matches a release *named* "Not.Registered.2024", which then gets its data
-deleted.
+matches a torrent whose *name* contains "not registered", which then gets
+its data deleted.
 
 ```bash
 # List all torrents
