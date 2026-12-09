@@ -270,15 +270,70 @@ See the [README](../README.md): create users and directories, write the two
 
 For a server that still runs the old hand-edited compose files and
 `configuration.yml`, with the credentials pasted in. The new compose files and
-`configuration.yml` must go out together, and only after the secrets have
-been copied out of the old ones: the deploy overwrites them.
+`configuration.yml` must go out together (deploy installs that pair together
+or not at all), and only after the secrets have been copied out of the old
+ones: the deploy overwrites them. Do it outside a drain-branch window, with
+neither drain flag present (see [storage.md](storage.md#5-drain-branch-retiring-a-disk)),
+and with plain `./deploy`, never `--no-actions`.
 
-1. **Pull** the branch on the server: `cd ~/Source/mediaserver && git pull`.
-2. **Back up the old Authelia config** outside the repo and outside
-   `/opt/mediaserver` (it holds the storage encryption key, and a lost key
-   makes `db.sqlite3` unreadable). Delete that copy once Authelia is
-   confirmed working.
-3. **Extract the secrets** on the server, as your user (so `cf-dns`, run as
+1. **Update the clone** on the server, to exactly what you mean to deploy:
+
+   ```bash
+   cd ~/Source/mediaserver && git switch main && git pull --ff-only origin main
+   ```
+
+2. **Clear leftovers of the old setup** before extracting anything:
+   - Shadows: `./deploy --local --diff | grep '^shadow'` (its diffs are
+     withheld while the `.env` files are missing). A
+     `docker-compose.override.yml`, `compose.yaml` and the like, or a
+     `COMPOSE_FILE` setting, means the units run more than
+     `docker-compose.yml`: fold any live values into `docker-compose.yml`
+     by hand, then move the shadow away. `tools/migrate-secrets` refuses to
+     write while one exists, since it reads `docker-compose.yml` alone.
+   - The old Docker ordering drop-in: if
+     `/etc/systemd/system/docker.service.d/after-mergerfs.conf` exists (the
+     old README installed it), remove it and run
+     `sudo systemctl daemon-reload`. It holds Docker, and so Pi-hole, back
+     until the DAS chain is up (see
+     [storage.md](storage.md#docker-itself-stays-independent-of-the-das)).
+     deploy does not manage that directory, so `--diff` never shows it.
+
+3. **Check write access.** deploy rewrites the stack files in place as you,
+   and migrate-secrets creates files as you, so you must be able to write
+   every file deploy changes and every directory it adds files to. The old
+   README left these `media:media` with mode 0644/0755. List what is not
+   writable:
+
+   ```bash
+   for p in /opt/mediaserver /opt/pihole /opt/mediaserver/authelia \
+            /opt/mediaserver/docker-compose.yml /opt/pihole/docker-compose.yml \
+            /opt/mediaserver/authelia/configuration.yml \
+            /opt/mediaserver/scrutiny/config/collector.yaml \
+            /opt/mediaserver/swag/nginx/proxy-confs \
+            /opt/mediaserver/swag/nginx/proxy-confs/*.conf; do
+     [ -w "$p" ] || echo "not writable: $p"
+   done
+   ```
+
+   Fix a listed file with `sudo chgrp media FILE && sudo chmod g+w FILE`,
+   a directory with `sudo chgrp media DIR && sudo chmod g+ws DIR` (owners
+   stay as they are, so the containers still read them; you must be in
+   group `media`). deploy's preflight also refuses before writing anything
+   if a target is not writable.
+
+4. **Back up the old Authelia config** privately, outside the repo and
+   outside `/opt/mediaserver`. It holds the JWT secret, session secret and
+   storage encryption key, and a lost key makes `db.sqlite3` unreadable:
+
+   ```bash
+   install -d -m 0700 ~/authelia-cutover
+   install -m 0600 /opt/mediaserver/authelia/configuration.yml ~/authelia-cutover/
+   ```
+
+   (`install -m 0600` makes a private copy; `cp` would keep the original's
+   0644.)
+
+5. **Extract the secrets** on the server, as your user (so `cf-dns`, run as
    you, can read the 0600 `.env`):
 
    ```bash
@@ -293,30 +348,54 @@ been copied out of the old ones: the deploy overwrites them.
    writes `/opt/mediaserver/.env`, `/opt/pihole/.env` (0600) and
    `/opt/mediaserver/authelia/secrets/{jwt_secret,session_secret,storage_encryption_key}`
    (0640, the group of the authelia directory). It never prints a value,
-   writes nothing while a compose override (`docker-compose.override.yml`,
-   `compose.yaml`, ...) or a `COMPOSE_FILE` setting would make the units run
-   other files than the `docker-compose.yml` it reads (the live values may
-   be there), writes nothing unless every value is found (each is reported as found,
-   missing, empty, placeholder, inconsistent or unsupported; the Kimai DB
-   password and Fastmail login must agree across their two sources), and
-   never replaces an existing file: an existing target is checked (format,
-   mode, and that it holds the same value the deployed files still hold, so
-   a file left by an earlier rehearsal is caught) and left alone. Exit 0: all targets exist or were written; 1: something missing or
-   not written; 2: usage error. If you cannot write `/opt/pihole`, fix that
-   directory's group permissions first (see the README).
-4. **Review the drift**: `./deploy --diff`. The compose files should show
-   "(differs only in masked secret values)" or only intended changes. Every
-   `changed`, `new`, `extra` or `shadow` line must be either intended or
-   fixed in the repo before going on.
-5. **Deploy**: `./deploy`. Watch the Authelia validation, the mediaserver
-   reload and the authelia restart. If a guard blocks the reload, run the
-   printed commands once it clears (or run `./deploy` again).
-6. **Verify**: `docker logs authelia`, log in through a protected site, and
-   `./deploy --diff` exits 0.
-7. **Clean up**: delete the pre-cutover runs in
-   `/opt/mediaserver/.deploy-backups/` and `/opt/pihole/.deploy-backups/`
-   (they hold the old files with the secrets pasted in), and the
-   `configuration.yml` copy from step 2.
+   writes nothing while a shadow (step 2) exists, writes nothing unless
+   every value is found (each is reported as found, missing, empty,
+   placeholder, inconsistent or unsupported; the Kimai DB password and
+   Fastmail login must agree across their two sources), and never replaces
+   an existing file: an existing target is checked (format, mode, and that
+   it holds the same value the deployed files still hold, so a file left by
+   an earlier rehearsal is caught) and left alone.
+
+   Exit 0: every target exists and passed its checks, or was written. With
+   `--dry-run`, 0 only means the missing ones would be written; nothing is.
+   1: a problem (listed). Problems found before writing stop it from
+   writing anything. A write that fails partway (say a directory you cannot
+   write) leaves the targets already written in place: fix the cause and
+   run it again, which checks those and writes the rest. 2: usage error.
+
+6. **Review the drift**: `./deploy --diff`, in your own terminal (see
+   [--diff](#--diff): its output of the hand-edited files is sensitive).
+   The compose files should show "(differs only in masked secret values)"
+   or only intended changes. Every `changed` or `new` line must be intended,
+   or fixed in the repo first. An `extra` or `shadow` line cannot stay:
+   add the extra file to the repo or remove it from the server (deploy
+   leaves extras alone, and `--diff` exits 1 while one exists); remove a
+   shadow by hand.
+
+7. **Deploy**: `./deploy`. Watch the Authelia validation, the mediaserver
+   reload and the authelia restart. If a guard blocks the reload, run
+   `./deploy` again once it clears. If it goes wrong, see
+   [Rolling back the cutover](#rolling-back-the-cutover).
+
+8. **Verify** everything the new files feed, not just the files (a zero
+   `--diff` only says they match):
+   - `docker logs authelia`; log in through a protected site with 2FA, and
+     into Memos through Authelia.
+   - `docker compose ps` in `/opt/mediaserver` and in `/opt/pihole`: every
+     service up, none restarting.
+   - Pi-hole answers DNS (`dig @127.0.0.1 example.com`, or any LAN client).
+   - Kimai: log in (it reaches its database with the migrated password).
+   - `update-deluge-port` succeeds (the Gluetun API key).
+   - `docker exec deluge deluge-list-torrents | head -1` (the helper
+     scripts are in the recreated container).
+   - `./deploy --diff` exits 0 and prints no `unknown` line.
+
+   Keep the backups until all of these pass.
+
+9. **Clean up**: in `/opt/mediaserver/.deploy-backups/` and
+   `/opt/pihole/.deploy-backups/`, delete the cutover deploy's run (the
+   path on its `Backups:` line) and every older one: they hold the old files
+   with the secrets pasted in. Then `rm -r ~/authelia-cutover`.
 
 ### Rolling back the cutover
 

@@ -166,7 +166,9 @@ absent, `/mnt/merged/TV` etc. do not exist, so dockerd's start fails with
 used to be an `After=`/`Wants=` drop-in
 (`docker.service.d/after-mergerfs.conf`); it was removed because `After=` is
 satisfied by a *failed* mergerfs job too, so it never protected anything.
-Pi-hole runs from `docker-compose@pihole.service` (`/opt/pihole`) and must
+`./deploy` does not manage `docker.service.d/`, so it neither removes nor
+reports that file: on a host set up from the old README, check for it and
+remove it by hand (`sudo systemctl daemon-reload` after). Pi-hole runs from `docker-compose@pihole.service` (`/opt/pihole`) and must
 keep working with the DAS down.
 
 ## 4. Thermal protection
