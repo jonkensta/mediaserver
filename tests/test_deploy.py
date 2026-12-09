@@ -1443,6 +1443,46 @@ def test_shadowing_compose_file_blocks_its_stack(synced, name):
     assert rc == 0, out
 
 
+def test_compose_file_setting_in_env_blocks_its_stack(synced):
+    # compose reads COMPOSE_FILE from the stack's .env when run without -f,
+    # as the units run it, so the unit would run another file.
+    env = synced.root / "opt/pihole/.env"
+    env.write_text(env.read_text() + "COMPOSE_FILE=./legacy-pihole.yml\n")
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert "shadow   /opt/pihole/.env sets COMPOSE_FILE" in out
+    synced.drift("/opt/pihole/docker-compose.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "nothing was installed" in out
+    assert synced.effects(calls) == []
+
+
+def test_shadow_that_appears_later_blocks_a_pending_reload(synced):
+    (synced.state / "units/drain-branch.service").write_text("active\n")
+    synced.drift(COMPOSE)
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert "NOT applied" in out
+    (synced.state / "units/drain-branch.service").write_text("inactive\n")
+    (synced.root / "opt/mediaserver/compose.override.yml").write_text(
+        "services: {}\n")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "shadow   /opt/mediaserver/compose.override.yml" in out
+    assert "sudo systemctl reload mediaserver.service" not in \
+        synced.effects(calls)
+
+
+def test_reload_blockers_include_shadows(synced, monkeypatch):
+    monkeypatch.setenv("PATH", synced.env["PATH"])
+    monkeypatch.setenv("SHIM_STATE", str(synced.state))
+    monkeypatch.setenv("SHIM_LOG", str(synced.log))
+    (synced.root / "opt/mediaserver/compose.yaml").write_text("services: {}\n")
+    why = deploy.mediaserver_reload_blockers(deploy.Host(synced.root))
+    assert any(w.startswith("shadow: /opt/mediaserver/compose.yaml") for w in why)
+
+
 def test_proxy_confs_wait_for_swag(synced):
     (synced.state / "running/swag").unlink()
     synced.drift(CONF)

@@ -744,25 +744,37 @@ def extras(host, entries):
 SHADOW_COMPOSE = ["compose.yaml", "compose.yml", "docker-compose.yaml",
                   "compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml"]
+# Settings compose also takes from the stack's .env, which make the unit run
+# another file, project or env file than deploy's explicit flags validate.
+SHADOW_SETTINGS = ["COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_ENV_FILES"]
 
 
 def shadow_compose_files(host):
-    """{stack: [paths]} of files that would make the stack's unit run a
+    """{stack: [descriptions]} of what would make the stack's unit run a
     different configuration from the docker-compose.yml deploy validates."""
     found = {}
     for stack, base in STACKS.items():
-        hits = [f"{base}/{n}" for n in SHADOW_COMPOSE
+        hits = [f"{base}/{n} (compose reads it instead of, or on top of, "
+                f"{base}/docker-compose.yml; move it away by hand)"
+                for n in SHADOW_COMPOSE
                 if os.path.lexists(host.path(f"{base}/{n}"))]
+        try:
+            text = host.path(base + "/.env").read_text(errors="replace")
+        except OSError:
+            text = ""
+        names = {name for name, _, _ in parse_dotenv(text)}
+        hits += [f"{base}/.env sets {n} (the unit's compose reads it; deploy "
+                 "validates with explicit flags; remove it by hand)"
+                 for n in SHADOW_SETTINGS if n in names]
         if hits:
             found[stack] = hits
     return found
 
 
 def say_shadows(shadows):
-    for stack, paths in shadows.items():
-        for p in paths:
-            say(f"shadow   {p} (compose reads it instead of, or on top of, "
-                f"{STACKS[stack]}/docker-compose.yml; move it away by hand)")
+    for hits in shadows.values():
+        for h in hits:
+            say(f"shadow   {h}")
 
 
 def decode(data):
@@ -1125,16 +1137,18 @@ class Deploy:
             say(f"extra    {x} (not in the repo; left alone)")
         shadows = shadow_compose_files(self.host)
         say_shadows(shadows)
-        blocked = [s for s in shadows if any(
-            e.target in (STACKS[s] + "/docker-compose.yml", AUTHELIA_CONFIG
-                         if s == "mediaserver" else None) for e in todo)]
-        if blocked:
-            raise Fail("refusing to install: the units would not run the "
-                       "validated compose file while the shadow file(s) "
-                       "above exist; nothing was installed")
         self.leftovers = load_leftovers(self.host)
         for t in sorted(self.leftovers):
             say(f"pending  {t} (follow-ups left over from an earlier run)")
+        # Leftovers count too: their follow-up is the reload this blocks.
+        targets = {e.target for e in todo} | self.leftovers
+        blocked = [s for s in shadows if any(
+            t in (STACKS[s] + "/docker-compose.yml", AUTHELIA_CONFIG
+                  if s == "mediaserver" else None) for t in targets)]
+        if blocked:
+            raise Fail("refusing to install: the units would not run the "
+                       "validated compose file while the shadow(s) above "
+                       "exist; nothing was installed")
         if not todo and not self.leftovers and not any(
                 e.kind == "container" and e.content_changed
                 for e in self.entries):
@@ -1313,7 +1327,12 @@ class Deploy:
         if "/opt/pihole/docker-compose.yml" in changed:
             unit = "docker-compose@pihole.service"
             state = unit_state(unit) if self.actions else "active"
-            if state == "active":
+            shadows = shadow_compose_files(self.host).get("pihole")
+            if shadows:
+                self.pending.append(
+                    f"{unit} was not reloaded: it would not run the validated "
+                    "compose file because of: " + "; ".join(shadows))
+            elif state == "active":
                 self.act(["sudo", "systemctl", "reload", unit],
                          "pihole compose file changed")
             else:
@@ -1494,6 +1513,8 @@ def mediaserver_reload_blockers(host):
     for flag in DRAIN_FLAGS:
         if os.path.lexists(host.path(flag)):
             why.append(f"{flag} exists (a drain-branch run needs attention)")
+    why += [f"shadow: {h}" for h in
+            shadow_compose_files(host).get("mediaserver", [])]
     return why
 
 
