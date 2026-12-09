@@ -75,6 +75,9 @@ def next_result(fname):
 
 if name == "sudo":
     if args[:1] == ["-v"]:
+        if (state / "sudo-v-stops-docker").exists():
+            # The operator stops dockerd while sudo waits for a password.
+            (state / "units" / "docker.service").write_text("inactive\n")
         sys.exit(1 if (state / "sudo-v-fail").exists() else 0)
     if args[:1] == ["-n"]:
         args = args[1:]
@@ -1190,6 +1193,30 @@ def test_sudo_is_primed_before_anything_is_written(synced):
     assert "nothing was installed" in out
     assert synced.effects(calls) == []
     assert synced.installed(CONF).read_bytes().endswith(b"# drift\n")
+
+
+def test_docker_stopped_during_the_sudo_prompt_is_not_woken(synced):
+    synced.drift("/etc/smartd.conf")
+    synced.drift(CONF)
+    (synced.state / "sudo-v-stops-docker").touch()
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "swag is not running" in out
+    argvs = [c["argv"] for c in calls]
+    prompt = argvs.index(["sudo", "-v"])
+    assert not [a for a in argvs[prompt:] if a[0] == "docker"]
+
+
+def test_no_docker_command_runs_while_docker_is_stopped(synced, monkeypatch):
+    monkeypatch.setenv("PATH", synced.env["PATH"])
+    monkeypatch.setenv("SHIM_STATE", str(synced.state))
+    monkeypatch.setenv("SHIM_LOG", str(synced.log))
+    (synced.state / "units/docker.service").write_text("inactive\n")
+    with pytest.raises(deploy.Fail, match="docker.service is not running"):
+        deploy.run(["docker", "exec", "swag", "nginx", "-s", "reload"])
+    # compose config reads files only, so validation still runs.
+    assert deploy.run(["docker", "compose", "-p", "x", "config", "-q"],
+                      capture="text").returncode == 0
 
 
 def test_no_sudo_prompt_for_changes_that_need_none(synced):

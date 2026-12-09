@@ -162,17 +162,29 @@ def check_allowed(argv):
             if names and set(names) <= DOCKER_RESTARTABLE:
                 return
         elif sub == "compose":
-            rest, i = args[2:], 0
-            while i < len(rest):
-                if rest[i] in COMPOSE_VALUE_OPTIONS:
-                    i += 2
-                elif rest[i].startswith("-"):
-                    i += 1
-                else:
-                    break
-            if i < len(rest) and rest[i] in COMPOSE_ALLOWED:
+            if compose_subcommand(args) in COMPOSE_ALLOWED:
                 return
         raise Refused(f"refusing to run: {shlex.join(argv)}")
+
+
+def compose_subcommand(args):
+    """The subcommand of a `docker compose ...` argv, None if there is none."""
+    rest, i = args[2:], 0
+    while i < len(rest):
+        if rest[i] in COMPOSE_VALUE_OPTIONS:
+            i += 2
+        elif rest[i].startswith("-"):
+            i += 1
+        else:
+            return rest[i]
+    return None
+
+
+def needs_dockerd(args):
+    """Whether argv talks to dockerd (`docker compose config` does not)."""
+    if not args or os.path.basename(args[0]) != "docker":
+        return False
+    return args[1:2] != ["compose"] or compose_subcommand(args) != "config"
 
 
 def say(msg=""):
@@ -185,6 +197,12 @@ def run(argv, *, show=False, capture=None, env=None, cwd=None):
     dropped). show prints the command first."""
     argv = [str(a) for a in argv]
     check_allowed(argv)
+    if needs_dockerd(argv) and not docker_up():
+        # Checked now, not once per run: dockerd may have been stopped while
+        # sudo waited for a password, and with docker.socket still listening
+        # this command would start it again.
+        raise Fail(f"docker.service is not running, so `{shlex.join(argv)}` "
+                   "was not run (deploy does not start dockerd)")
     if show:
         say("+ " + shlex.join(argv))
     kw = {"env": env, "cwd": cwd}
@@ -637,20 +655,17 @@ _running = {}
 
 
 def docker_up():
-    """Whether dockerd runs. Checked before any docker command: with only
-    docker.socket listening, the docker CLI would start dockerd, and dockerd
-    restores containers with restart policies (pihole) as it starts."""
-    if "docker.service" not in _running:
-        _running["docker.service"] = \
-            unit_state("docker.service") == "active"
-    return _running["docker.service"]
+    """Whether dockerd runs, asked afresh every time. run() checks it before
+    any docker command: with only docker.socket listening, the docker CLI
+    would start dockerd, and dockerd restores containers with restart
+    policies (pihole) as it starts."""
+    return unit_state("docker.service") == "active"
 
 
 def container_running(name):
+    if not docker_up():
+        return False
     if name not in _running:
-        if not docker_up():
-            _running[name] = False
-            return False
         proc = run(["docker", "inspect", "-f", "{{.State.Running}}", name],
                    capture="text")
         out = proc.stdout.strip()
@@ -1227,7 +1242,11 @@ class Deploy:
         if not self.actions:
             self.skipped.append(f"{cmd}   # {why}")
             return None
-        proc = run(argv, show=True)
+        try:
+            proc = run(argv, show=True)
+        except Fail as err:
+            self.pending.append(f"{cmd} was not run ({err}); {why}")
+            return False
         if proc.returncode:
             self.pending.append(f"{cmd} failed (exit {proc.returncode}); "
                                 f"{why}")
