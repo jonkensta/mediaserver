@@ -1395,18 +1395,19 @@ def test_failed_follow_up_is_redone_by_the_next_run(synced):
 
 
 def test_follow_up_error_is_recorded_for_the_next_run(synced):
-    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    collector = "/opt/mediaserver/scrutiny/config/collector.yaml"
+    synced.drift(collector)
     (synced.state / "inspect-denied").mkdir()
-    (synced.state / "inspect-denied/authelia").touch()
+    (synced.state / "inspect-denied/scrutiny").touch()
     rc, out, calls = synced.run()
     assert rc == 1
-    assert "follow-ups stopped: docker inspect authelia failed" in out
-    assert "restart authelia" not in synced.effects(calls)
-    (synced.state / "inspect-denied/authelia").unlink()
+    assert "follow-ups stopped: docker inspect scrutiny failed" in out
+    assert "restart scrutiny" not in synced.effects(calls)
+    (synced.state / "inspect-denied/scrutiny").unlink()
     rc, out, calls = synced.run()
     assert rc == 0, out
-    assert "pending  /opt/mediaserver/authelia/configuration.yml" in out
-    assert synced.effects(calls) == ["restart authelia"]
+    assert f"pending  {collector}" in out
+    assert synced.effects(calls) == ["restart scrutiny"]
 
 
 def test_deferred_mediaserver_reload_is_redone_by_the_next_run(synced):
