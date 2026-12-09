@@ -115,15 +115,25 @@ container is not running). It also prints:
 Exit 0 means in sync; 1 means any drift, extras, pending or shadows
 included.
 
-**Secrets are masked.** Every value from both `.env` files, from service
-`env_file`s, and from the Authelia secret files is replaced before anything
-is printed: in a compose diff it shows as the reference the repo uses (for
-example `${OPENVPN_PASSWORD:?missing from .env}`), so an old hand-edited
-compose file diffs cleanly against the repo. A diff that differs only in
-masked values says "(differs only in masked secret values)". If a stack's
-`.env` is missing, or a secret source cannot be read or parsed, the diff is
-withheld rather than printed unmasked. `--diff` may ask for the sudo password
-to read root-only files such as `/etc/nut/*.conf`.
+**Secrets are masked, as far as deploy can recognise them.** Every value
+from both `.env` files, from service `env_file`s, and from the Authelia
+secret files is replaced before anything is printed: in a compose diff it
+shows as the reference the repo uses (for example
+`${OPENVPN_PASSWORD:?missing from .env}`), so an old hand-edited compose
+file diffs cleanly against the repo. On top of that, the value of any
+credential-like key (`*PASSWORD*`, `*TOKEN*`, `*SECRET*`, ...) on an
+installed line that the repo file does not have is hidden, including a value
+that continues onto later lines or sits on the line below its key. A diff
+that differs only in masked values says "(differs only in masked secret
+values)". If a stack's `.env` is missing, or a secret source cannot be read
+or parsed, the diff is withheld rather than printed unmasked. `--diff` may
+ask for the sudo password to read root-only files such as `/etc/nut/*.conf`.
+
+What it cannot recognise is a secret it has no current value for, in a place
+that is not a credential-like key: an old password left in a comment, or
+under a key with an unremarkable name. **Treat `--diff` output of the
+hand-edited files as sensitive**: read it in your own terminal; do not
+record it, paste it into a review or a chat, or pipe it to a file.
 
 ### What a deploy does
 

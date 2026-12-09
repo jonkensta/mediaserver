@@ -367,6 +367,10 @@ SECRET_KEY = re.compile(
     r"""(?i)(?:^|[\s{,"'-])["']?[\w.-]*(?:pass|secret|token|key|auth|credential|"""
     r"""user|login|mail|private|dsn|database_url)[\w.-]*["']?\s*[:=]""")
 MASK = "<value not shown>"
+# A YAML mapping entry ("key:" or "key: value", maybe as a list item), as
+# opposed to a plain scalar running on from the line above.
+_MAPPING_ENTRY = re.compile(
+    r"""\s*(?:-\s+)?(?:"[^"]*"|'[^']*'|[^\s#'"][^#]*?)\s*:(?:\s|$)""")
 
 
 def _normal(line):
@@ -423,14 +427,26 @@ def mask_secret_lines(installed, repo, refs):
 
     A value can run on over later lines: a quoted scalar until its closing
     quote (compose accepts those lines at any indentation), and a plain or
-    block scalar (key: |) over the lines indented deeper than its key. Those
-    lines are masked too, unless one matches a line of the repo file.
+    block scalar (key: |) over the lines indented deeper than its key. A key
+    with nothing after it may also have its value on the lines below
+    (compose reads "PASSWORD:" over an indented "hunter2" as that value);
+    unless the first of them is a mapping entry, they are a value too. Those
+    lines are masked, unless one matches a line of the repo file.
     """
     known = {_normal(line) for line in repo.splitlines()}
-    out, cont = [], None   # cont: ("quote", ' or ") or ("indent", column)
+    # cont: ("quote", ' or "), ("indent", column) or ("below", column)
+    out, cont = [], None
     for line in installed.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         indent = len(body) - len(body.lstrip())
+        if cont is not None and cont[0] == "below":
+            if not body.strip() or body.lstrip().startswith("#"):
+                out.append(line)
+                continue
+            if indent <= cont[1] or _MAPPING_ENTRY.match(body):
+                cont = None   # no value below the key, or a nested mapping
+            else:
+                cont = ("indent", cont[1])
         if cont is not None:
             kind, arg = cont
             if kind == "quote":
@@ -453,6 +469,10 @@ def mask_secret_lines(installed, repo, refs):
             cont = ("quote", quote)
         elif re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip():
             cont = ("indent", indent)
+        else:
+            # Nothing but a comment after the key: its value (or a nested
+            # mapping) is on the lines below, decided by the first of them.
+            cont = ("below", indent)
         if _normal(body) in known:
             out.append(line)
             continue
@@ -463,7 +483,7 @@ def mask_secret_lines(installed, repo, refs):
             out.append(line)
             continue
         if not value.strip():
-            out.append(line)  # a mapping key with its value on later lines
+            out.append(line)  # its value, if any, is on the lines below
             continue
         out.append(body[:m.end()] + " " + MASK + line[len(body):])
     return "".join(out)

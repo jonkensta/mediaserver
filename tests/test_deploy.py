@@ -656,6 +656,34 @@ def test_mask_secret_lines_follows_values_over_several_lines():
     assert got.endswith("  user: <value not shown>\n  - TZ=x\n")
 
 
+def test_mask_secret_lines_masks_a_value_below_its_key():
+    # compose reads "OPENVPN_PASSWORD:" over a deeper line as that value.
+    repo = "environment:\n  TZ: x\n"
+    installed = (
+        "environment:\n"
+        "  OPENVPN_PASSWORD:\n    SEKRIT90-old\n    SEKRIT91-more\n"
+        "  TOKEN: # rotated\n\n    SEKRIT92\n"
+        "  TZ: x\n"
+        "authelia:\n  image: a\n  - name: b\n")
+    got = deploy.mask_secret_lines(installed, repo, set())
+    assert "SEKRIT" not in got
+    # A nested mapping under a credential-like key is still shown.
+    assert got.endswith("  TZ: x\nauthelia:\n  image: a\n  - name: b\n")
+
+
+def test_diff_hides_a_password_below_its_key(synced):
+    text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
+    ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")
+    line = next(x for x in text.splitlines() if ref in x)
+    indent = line[:len(line) - len(line.lstrip())]
+    synced.installed("/opt/pihole/docker-compose.yml").write_text(text.replace(
+        line, f"{indent}FTLCONF_webserver_api_password:\n"
+              f"{indent}  old-SEKRIT89"))
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert MARK not in out
+
+
 def test_diff_hides_a_rotated_password_split_over_lines(synced):
     text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
     ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")
