@@ -1158,7 +1158,13 @@ class Deploy:
                                 "again.")
         self.backups.prune()
         self.changed |= self.leftovers
-        self.follow_up()
+        try:
+            self.follow_up()
+        except (Fail, OSError) as err:
+            # Recorded below like any other undone follow-up: the installed
+            # files are in sync now, so only the record makes a re-run act.
+            self.pending.append(f"follow-ups stopped: {err}. The next run "
+                                "redoes them.")
         if self.actions:
             # Anything left undone: keep every target, so the next run redoes
             # their follow-ups (all of them are safe to repeat).

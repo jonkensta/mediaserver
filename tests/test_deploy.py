@@ -123,7 +123,8 @@ if name == "mountpoint":
 if name == "docker":
     sub = args[0]
     if sub == "inspect":
-        if (state / "docker-denied").exists():
+        if (state / "docker-denied").exists() or \
+                (state / "inspect-denied" / args[-1]).exists():
             sys.stderr.write("permission denied while trying to connect to "
                              "the Docker daemon socket\n")
             sys.exit(1)
@@ -1351,6 +1352,21 @@ def test_failed_follow_up_is_redone_by_the_next_run(synced):
     rc, out, calls = synced.run()
     assert rc == 0, out
     assert "Already in sync" in out
+
+
+def test_follow_up_error_is_recorded_for_the_next_run(synced):
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    (synced.state / "inspect-denied").mkdir()
+    (synced.state / "inspect-denied/authelia").touch()
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "follow-ups stopped: docker inspect authelia failed" in out
+    assert "restart authelia" not in synced.effects(calls)
+    (synced.state / "inspect-denied/authelia").unlink()
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert "pending  /opt/mediaserver/authelia/configuration.yml" in out
+    assert synced.effects(calls) == ["restart authelia"]
 
 
 def test_deferred_mediaserver_reload_is_redone_by_the_next_run(synced):
