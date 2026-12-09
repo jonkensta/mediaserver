@@ -508,12 +508,15 @@ class LoadAutheliaTests(unittest.TestCase):
 class GluetunApiKeyTests(unittest.TestCase):
     def test_spacing_and_order_do_not_matter(self):
         for value in ['{"auth":"apikey","apikey":"k1"}', '{ "apikey": "k1", "auth": "apikey" }',
-                      '{"auth":"apikey",\n "apikey":"\\u006b1"}']:
+                      '{"auth":"apikey",\n "apikey":"\\u006b1"}',
+                      '{"name":"default","auth":"apikey","apikey":"k1"}']:
             self.assertEqual(migrate.gluetun_api_key(value), "k1", value)
 
     def test_other_shapes_are_refused(self):
         for value in ['{"auth":"apikey"}', '{"auth":"basic","apikey":"k"}', "not json",
                       '{"auth":"apikey","apikey":"k","x":1}', '{"auth":"apikey","apikey":3}',
+                      '{"auth":"apikey","apikey":"k","name":1}',
+                      '{"auth":"apikey","apikey":"k","username":"u"}',
                       '{"auth":"apikey","apikey":"a\\"b"}', '{"auth":"apikey","apikey":"a\\\\b"}']:
             with self.assertRaises(migrate.Unsupported, msg=value):
                 migrate.gluetun_api_key(value)
