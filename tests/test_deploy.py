@@ -1,0 +1,1125 @@
+"""deploy against a fake server tree.
+
+Each test builds a throwaway git repo holding a copy of deploy plus the
+tracked stacks/, host/ and containers/ files, and a fake server root. Every
+external command deploy runs (sudo, systemctl, docker, mountpoint, ssh) is a
+PATH shim that logs its argv and answers from a state directory, so the tests
+see exactly what deploy would do to the server.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import textwrap
+
+import pytest
+
+
+REPO = Path(__file__).resolve().parents[1]
+DEPLOY = REPO / "deploy"
+MARK = "SEKRIT"
+# Fake .env values; each carries MARK so a partial leak is caught too.
+FAKE_ENV = {
+    "mediaserver": {
+        "OPENVPN_USER": "p1234SEKRIT01",
+        "OPENVPN_PASSWORD": "pa$s w0rd #1 = \"dq\" \\ SEKRIT02",
+        "GLUETUN_API_KEY": "k$eySEKRIT03",
+        "KIMAI_DB_PASSWORD": "dbpwSEKRIT04",
+        "KIMAI_DB_ROOT_PASSWORD": "root ${HOME} $$ SEKRIT05",
+        "KIMAI_ADMIN_EMAIL": "admin+SEKRIT06@example.com",
+        "KIMAI_ADMIN_PASSWORD": "it's: a #SEKRIT07 'test'",
+        "HEALTHCHECKS_SUPERUSER_EMAIL": "me.SEKRIT08@example.com",
+        "FASTMAIL_LOGIN": "o'brien.SEKRIT09@example.com",
+        "CLOUDFLARE_API_TOKEN": "cftok$en SEKRIT10 #=",
+    },
+    "pihole": {"PIHOLE_PASSWORD": "pi $hole 'x' \"y\" #SEKRIT11"},
+}
+AUTHELIA_SECRETS = {
+    "jwt_secret": "jwtSEKRIT12value",
+    "session_secret": "sessSEKRIT13value",
+    "storage_encryption_key": "storeSEKRIT14value",
+}
+PROTECTED = ("mount-das", "mergerfs", "mediaserver")
+
+SHIM = r'''#!/usr/bin/env python3
+import json, os, shutil, sys
+from pathlib import Path
+
+name = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+state = Path(os.environ["SHIM_STATE"])
+with open(os.environ["SHIM_LOG"], "a") as f:
+    f.write(json.dumps({"argv": [name] + args,
+                        "via_sudo": os.environ.get("SHIM_VIA_SUDO") == "1"})
+            + "\n")
+
+
+def next_result(fname):
+    p = state / fname
+    if not p.exists():
+        return "ok"
+    lines = p.read_text().splitlines()
+    if not lines:
+        return "ok"
+    p.write_text("".join(line + "\n" for line in lines[1:]))
+    return lines[0]
+
+
+if name == "sudo":
+    fail = state / "sudo-install-fail"
+    if args[0] == "install" and fail.exists() and \
+            args[-1].endswith("/" + fail.read_text().strip()):
+        sys.exit(1)
+    if args[0] == "install":
+        cleaned, i = [], 0
+        while i < len(args):
+            if args[i] in ("-o", "-g"):
+                i += 2
+                continue
+            cleaned.append(args[i])
+            i += 1
+        os.execvp("install", cleaned)
+    os.environ["SHIM_VIA_SUDO"] = "1"
+    os.execvp(args[0], args)
+
+if name == "systemctl":
+    words = [a for a in args if not a.startswith("-")]
+    if words[0] == "is-active":
+        p = state / "units" / words[1]
+        st = p.read_text().strip() if p.exists() else "inactive"
+        print(st)
+        sys.exit(0 if st == "active" else 3)
+    sys.exit(0 if next_result("systemctl-results") == "ok" else 1)
+
+if name == "mountpoint":
+    p = state / "mountpoints"
+    mps = p.read_text().splitlines() if p.exists() else []
+    sys.exit(0 if args[-1] in mps else 32)
+
+if name == "docker":
+    sub = args[0]
+    if sub == "inspect":
+        if (state / "running" / args[-1]).exists():
+            print("true")
+            sys.exit(0)
+        sys.stderr.write("Error: No such object\n")
+        sys.exit(1)
+    if sub == "exec":
+        cname, cmd = args[1], args[2:]
+        if cmd == ["nginx", "-t"]:
+            if next_result("nginx-t") == "fail":
+                print("nginx: [emerg] unexpected end of file")
+                sys.exit(1)
+            print("nginx: configuration file test is successful")
+            sys.exit(0)
+        if cmd[:1] == ["cat"]:
+            p = state / "containers" / cname / cmd[1].lstrip("/")
+            if p.exists():
+                sys.stdout.buffer.write(p.read_bytes())
+                sys.exit(0)
+            sys.exit(1)
+        sys.exit(0)
+    if sub == "cp":
+        cname, path = args[2].split(":", 1)
+        dest = state / "containers" / cname / path.lstrip("/")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args[1], dest)
+        sys.exit(0)
+    if sub == "compose":
+        if "config" in args:
+            p = state / "compose-config-fail"
+            if p.exists():
+                sys.stderr.write(p.read_text())
+                sys.exit(1)
+            real = os.environ.get("SHIM_REAL_DOCKER")
+            if real:
+                os.execv(real, [real] + args)
+            sys.exit(0)
+        if "run" in args:
+            p = state / "authelia-validate-fail"
+            if p.exists():
+                print(p.read_text())
+                sys.exit(1)
+            print("Configuration parsed and loaded successfully without errors.")
+            sys.exit(0)
+    sys.exit(0)
+
+sys.exit(0)
+'''
+
+
+def load_deploy():
+    loader = importlib.machinery.SourceFileLoader("deploy_mod", str(DEPLOY))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+deploy = load_deploy()
+
+
+def dotenv_quote(value):
+    if "'" not in value:
+        return f"'{value}'"
+    esc = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'"{esc}"'
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "-c", "user.name=t",
+         "-c", "user.email=t@example.invalid", *args],
+        cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def classify(call):
+    """A short label for each call that does something, None for reads."""
+    argv = call["argv"]
+    if call["via_sudo"]:
+        return None  # the sudo call itself is already counted
+    prog, args = argv[0], argv[1:]
+    if prog == "sudo":
+        if args[0] == "install":
+            return "install " + args[-1].split("/root/", 1)[1]
+        return "sudo " + " ".join(args)
+    if prog == "systemctl":
+        return None if args[0] == "is-active" else "systemctl " + " ".join(args)
+    if prog == "mountpoint" or prog == "ssh":
+        return None
+    if prog == "docker":
+        if args[0] == "inspect":
+            return None
+        if args[0] == "exec":
+            if args[2:3] == ["cat"]:
+                return None
+            return "exec " + " ".join(args[1:])
+        if args[0] == "cp":
+            return "cp " + args[2]
+        if args[0] == "restart":
+            return "restart " + " ".join(args[1:])
+        if args[0] == "compose":
+            if "config" in args:
+                return "check compose " + args[args.index("-p") + 1]
+            if "run" in args:
+                return "check authelia"
+    return "?? " + " ".join(argv)
+
+
+def assert_never_touches_das_chain(calls):
+    for call in calls:
+        argv = call["argv"]
+        if argv[0] == "sudo":
+            argv = argv[1:]
+        if argv[0] != "systemctl":
+            continue
+        words = [a for a in argv[1:] if not a.startswith("-")]
+        for unit in words[1:]:
+            if unit.split(".")[0] in PROTECTED:
+                assert words[0] in ("is-active", "reload"), argv
+                if words[0] == "reload":
+                    assert unit.startswith("mediaserver"), argv
+
+
+class World:
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.repo = tmp / "repo"
+        self.root = tmp / "root"
+        self.state = tmp / "state"
+        self.bin = tmp / "bin"
+        self.log = tmp / "calls.jsonl"
+        self._make_repo()
+        self._make_root()
+        self._make_state()
+        self._make_shims()
+        self.env = dict(os.environ)
+        for k in [k for k in self.env if k.startswith(("DEPLOY_", "SHIM_"))]:
+            del self.env[k]
+        self.env.update(
+            PATH=f"{self.bin}:{os.environ['PATH']}",
+            DEPLOY_ROOT=str(self.root),
+            SHIM_STATE=str(self.state),
+            SHIM_LOG=str(self.log),
+        )
+
+    def _make_repo(self):
+        files = subprocess.run(
+            ["git", "ls-files", "-z", "--", "stacks", "host", "containers"],
+            cwd=REPO, check=True, capture_output=True, text=True,
+        ).stdout.split("\0")
+        for rel in filter(None, files):
+            dest = self.repo / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / rel, dest)
+        shutil.copy2(DEPLOY, self.repo / "deploy")
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "fixture")
+
+    def _make_root(self):
+        r = self.root
+        for d in ["opt/mediaserver/swag/nginx/proxy-confs",
+                  "opt/mediaserver/scrutiny/config",
+                  "opt/mediaserver/authelia/secrets",
+                  "opt/mediaserver/health", "opt/mediaserver/austin-calendar",
+                  "opt/mediaserver/foundryvtt", "opt/pihole",
+                  "etc/systemd/system", "etc/conf.d", "etc/nut",
+                  "usr/local/bin", "mnt/merged", "var/lib/drain-branch",
+                  "run"]:
+            (r / d).mkdir(parents=True, exist_ok=True)
+        for stack, values in FAKE_ENV.items():
+            self.write_env(stack, values)
+        for name, value in AUTHELIA_SECRETS.items():
+            (r / "opt/mediaserver/authelia/secrets" / name).write_text(
+                value + "\n")
+        for stub in ["health/.env", "austin-calendar/.env",
+                     "foundryvtt/secrets.json"]:
+            (r / "opt/mediaserver" / stub).write_text("")
+
+    def write_env(self, stack, values):
+        path = self.root / "opt" / stack / ".env"
+        path.write_text("".join(f"{k}={dotenv_quote(v)}\n"
+                                for k, v in values.items()))
+        path.chmod(0o600)
+
+    def _make_state(self):
+        s = self.state
+        (s / "units").mkdir(parents=True)
+        (s / "running").mkdir()
+        for unit in ["mediaserver.service", "docker-compose@pihole.service"]:
+            (s / "units" / unit).write_text("active\n")
+        (s / "units/drain-branch.service").write_text("inactive\n")
+        for name in ["swag", "deluge", "authelia", "scrutiny"]:
+            (s / "running" / name).touch()
+        (s / "mountpoints").write_text(f"{self.root}/mnt/merged\n")
+
+    def _make_shims(self):
+        self.bin.mkdir()
+        shim = self.bin / "shim"
+        shim.write_text(SHIM)
+        shim.chmod(0o755)
+        for name in ["sudo", "systemctl", "docker", "mountpoint", "ssh"]:
+            (self.bin / name).symlink_to("shim")
+
+    # -- helpers -----------------------------------------------------------
+
+    def run(self, *args, env=None):
+        if self.log.exists():
+            self.log.unlink()
+        proc = subprocess.run([str(self.repo / "deploy"), *args],
+                              env=env or self.env, cwd=self.repo,
+                              capture_output=True, text=True)
+        calls = []
+        if self.log.exists():
+            calls = [json.loads(line) for line in
+                     self.log.read_text().splitlines()]
+        assert_never_touches_das_chain(calls)
+        out = proc.stdout + proc.stderr
+        return proc.returncode, out, calls
+
+    def effects(self, calls):
+        return [c for c in (classify(call) for call in calls) if c]
+
+    def installed(self, path):
+        return self.root / path.lstrip("/")
+
+    def drift(self, path, extra=b"# drift\n"):
+        p = self.installed(path)
+        p.write_bytes(p.read_bytes() + extra)
+
+    def commit(self, rel, content=None):
+        p = self.repo / rel
+        if content is None:
+            git(self.repo, "rm", "-q", rel)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+            git(self.repo, "add", rel)
+        git(self.repo, "commit", "-q", "-m", "change")
+
+    def repo_bytes(self, rel):
+        return (self.repo / rel).read_bytes()
+
+    def all_files(self):
+        return {str(p.relative_to(self.root)) for p in self.root.rglob("*")
+                if p.is_file() and ".deploy-backups" not in p.parts}
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+@pytest.fixture
+def synced(world):
+    rc, out, _ = world.run()
+    assert rc == 0, out
+    return world
+
+
+CONF = "/opt/mediaserver/swag/nginx/proxy-confs/sonarr.subdomain.conf"
+COMPOSE = "/opt/mediaserver/docker-compose.yml"
+DELUGE = "/usr/local/bin/deluge-list-torrents"
+
+
+# --------------------------------------------------------------------------
+# First install and idempotence.
+
+
+def test_first_install_puts_every_file_in_place(world):
+    rc, out, calls = world.run()
+    assert rc == 0, out
+    for rel in subprocess.run(["git", "ls-files"], cwd=world.repo,
+                              capture_output=True, text=True).stdout.split():
+        if rel.endswith(".example") or not rel.startswith(("stacks/", "host/")):
+            continue
+        if rel.startswith("stacks/"):
+            stack, rest = rel.split("/", 2)[1:]
+            target = f"opt/{stack}/{rest}"
+        else:
+            target = rel[len("host/"):]
+        assert (world.root / target).read_bytes() == world.repo_bytes(rel)
+    for name in ["users_database.yml", "users_database.yml.example"]:
+        assert not (world.root / "opt/mediaserver/authelia" / name).exists()
+    assert not (world.root / "opt/mediaserver/.env.example").exists()
+    # host files: 0755 in /usr/local/bin, 0644 elsewhere
+    for p in (world.root / "usr/local/bin").iterdir():
+        assert stat.S_IMODE(p.stat().st_mode) == 0o755, p
+    for p in (world.root / "etc").rglob("*"):
+        if p.is_file():
+            assert stat.S_IMODE(p.stat().st_mode) == 0o644, p
+    # the deluge scripts went into the container
+    assert (world.state / "containers/deluge" / DELUGE.lstrip("/")
+            ).read_bytes() == world.repo_bytes("containers/deluge" + DELUGE)
+
+
+def test_second_run_changes_nothing_and_runs_no_actions(synced):
+    before = {p: p.stat().st_mtime_ns for p in synced.root.rglob("*")}
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert "Already in sync" in out
+    assert synced.effects(calls) == []
+    assert not any(c["argv"][0] == "sudo" for c in calls)
+    assert {p: p.stat().st_mtime_ns for p in synced.root.rglob("*")} == before
+
+
+# --------------------------------------------------------------------------
+# --diff
+
+
+def test_diff_in_sync_exits_0(synced):
+    rc, out, calls = synced.run("--diff")
+    assert rc == 0, out
+    assert "changed" not in out.replace("0 changed", "")
+    assert f"same     {CONF}" in out
+    assert synced.effects(calls) == []
+
+
+def test_diff_reports_drift_and_exits_1(synced):
+    synced.drift(CONF, b"# hand edit\n")
+    synced.installed("/etc/smartd.conf").unlink()
+    synced.installed("/usr/local/bin/relay").chmod(0o644)
+    (synced.installed("/opt/mediaserver/swag/nginx/proxy-confs")
+     / "stray.subdomain.conf").write_text("x\n")
+    (synced.installed("/usr/local/bin") / "other-tool").write_text("x\n")
+    snapshot = synced.all_files()
+    rc, out, calls = synced.run("--diff")
+    assert rc == 1, out
+    assert f"changed  {CONF}" in out
+    assert f"--- {CONF} (installed)" in out
+    assert "+++ stacks/mediaserver/swag/nginx/proxy-confs/sonarr.subdomain.conf (repo)" in out
+    assert "\n-# hand edit\n" in out
+    assert "new      /etc/smartd.conf" in out
+    assert "mode     /usr/local/bin/relay (is 0644, want 0755)" in out
+    assert "extra    /opt/mediaserver/swag/nginx/proxy-confs/stray.subdomain.conf" in out
+    assert "extra    /usr/local/bin/other-tool" in out
+    assert synced.effects(calls) == []
+    assert synced.all_files() == snapshot
+
+
+def test_diff_reports_extras_alone_as_drift(synced):
+    (synced.installed("/usr/local/bin") / "other-tool").write_text("x\n")
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1, out
+
+
+def test_diff_shows_container_drift(synced):
+    p = synced.state / "containers/deluge" / DELUGE.lstrip("/")
+    p.write_text("old\n")
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1, out
+    assert f"changed  deluge:{DELUGE}" in out
+    (synced.state / "running/deluge").unlink()
+    rc, out, _ = synced.run("--diff")
+    assert rc == 0, out
+    assert f"unknown  deluge:{DELUGE} (deluge is not running)" in out
+
+
+def hand_edited_compose(world):
+    """The repo compose with secrets pasted in, as at cutover: $ doubled,
+    one value inside a YAML double-quoted string."""
+    text = world.repo_bytes("stacks/mediaserver/docker-compose.yml").decode()
+    for name, value in FAKE_ENV["mediaserver"].items():
+        ref = deploy.compose_ref("mediaserver", name)
+        pasted = value.replace("$", "$$")
+        if name == "OPENVPN_PASSWORD":
+            line = f"      - OPENVPN_PASSWORD={ref}"
+            pasted_line = '      - "OPENVPN_PASSWORD=' + pasted.replace(
+                "\\", "\\\\").replace('"', '\\"') + '"'
+            assert line in text
+            text = text.replace(line, pasted_line)
+        text = text.replace(ref, pasted)
+    return text
+
+
+def test_diff_masks_secrets_from_env_files(synced):
+    old = hand_edited_compose(synced)
+    assert MARK in old
+    synced.installed(COMPOSE).write_text(old)
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1, out
+    assert MARK not in out
+    assert f"changed  {COMPOSE}" in out
+    # Only the OPENVPN_PASSWORD line's quoting differs once values are masked.
+    assert '-      - "OPENVPN_PASSWORD=${OPENVPN_PASSWORD:?missing from .env}"' in out
+    assert "+      - OPENVPN_PASSWORD=${OPENVPN_PASSWORD:?missing from .env}" in out
+    assert "CLOUDFLARE_API_TOKEN" not in out
+
+
+def test_diff_says_when_only_masked_values_differ(synced):
+    text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
+    ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")
+    secret = FAKE_ENV["pihole"]["PIHOLE_PASSWORD"].replace("$", "$$")
+    synced.installed("/opt/pihole/docker-compose.yml").write_text(
+        text.replace(ref, secret))
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert "(differs only in masked secret values)" in out
+    assert MARK not in out
+
+
+def test_diff_masks_authelia_secret_files(synced):
+    p = synced.installed("/opt/mediaserver/authelia/configuration.yml")
+    p.write_text(p.read_text() + "jwt_secret: '"
+                 + AUTHELIA_SECRETS["jwt_secret"] + "'\n")
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert MARK not in out
+    assert "<secret:/opt/mediaserver/authelia/secrets/jwt_secret>" in out
+
+
+def test_diff_withheld_when_env_missing(synced):
+    text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
+    ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")
+    synced.installed("/opt/pihole/docker-compose.yml").write_text(
+        text.replace(ref, "hand-pasted-SEKRIT"))
+    synced.installed("/opt/pihole/.env").unlink()
+    synced.drift(CONF)
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert MARK not in out
+    assert "diff withheld: /opt/pihole/.env is missing" in out
+    assert "tools/migrate-secrets" in out
+    # Other stacks still diff.
+    assert "+++ stacks/mediaserver/swag/nginx/proxy-confs/sonarr" in out
+
+
+def test_diff_withheld_when_secret_unreadable(synced):
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    synced.drift(CONF)
+    p = synced.installed("/opt/mediaserver/authelia/secrets/jwt_secret")
+    p.chmod(0)
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert "diff withheld: cannot read /opt/mediaserver/authelia/secrets/jwt_secret" in out
+    assert "+++" not in out
+
+
+# --------------------------------------------------------------------------
+# Install rules.
+
+
+def test_nothing_is_ever_deleted(synced):
+    (synced.installed("/usr/local/bin") / "other-tool").write_text("x\n")
+    (synced.installed("/opt/mediaserver/swag/nginx/proxy-confs")
+     / "stray.subdomain.conf").write_text("x\n")
+    (synced.root / "opt/mediaserver/jellyfin").mkdir()
+    (synced.root / "opt/mediaserver/jellyfin/state.db").write_text("x")
+    snapshot = synced.all_files()
+    synced.commit("stacks/mediaserver/swag/nginx/proxy-confs/ibp.subdomain.conf")
+    synced.commit("host/usr/local/bin/rebalance-branches")
+    synced.drift(CONF)
+    synced.drift("/etc/smartd.conf")
+    rc, out, _ = synced.run()
+    assert rc == 0, out
+    assert snapshot <= synced.all_files()
+    assert "extra    /opt/mediaserver/swag/nginx/proxy-confs/ibp.subdomain.conf" in out
+    assert "extra    /usr/local/bin/rebalance-branches" in out
+
+
+def test_replaced_stack_file_keeps_owner_mode_and_inode(synced):
+    p = synced.installed(CONF)
+    p.chmod(0o640)
+    synced.drift(CONF)
+    before = p.stat()
+    rc, out, _ = synced.run()
+    assert rc == 0, out
+    after = p.stat()
+    assert p.read_bytes() == synced.repo_bytes(
+        "stacks/mediaserver/swag/nginx/proxy-confs/sonarr.subdomain.conf")
+    assert (after.st_ino, after.st_uid, after.st_gid) == \
+        (before.st_ino, before.st_uid, before.st_gid)
+    assert stat.S_IMODE(after.st_mode) == 0o640
+
+
+def test_backups_hold_the_old_copy_privately(synced):
+    synced.drift(CONF, b"# old local edit\n")
+    old = synced.installed(CONF).read_bytes()
+    synced.drift("/etc/smartd.conf", b"# old etc edit\n")
+    old_etc = synced.installed("/etc/smartd.conf").read_bytes()
+    rc, out, _ = synced.run()
+    assert rc == 0, out
+    base = synced.root / "opt/mediaserver/.deploy-backups"
+    assert stat.S_IMODE(base.stat().st_mode) == 0o700
+    (run_dir,) = list(base.iterdir())
+    assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
+    saved = run_dir / "swag/nginx/proxy-confs/sonarr.subdomain.conf"
+    assert saved.read_bytes() == old
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+    assert (run_dir / "host/etc/smartd.conf").read_bytes() == old_etc
+    for d in [p for p in run_dir.rglob("*") if p.is_dir()]:
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700, d
+
+
+def test_backups_keep_the_last_five_runs(synced):
+    for i in range(7):
+        synced.drift(CONF, f"# edit {i}\n".encode())
+        rc, out, _ = synced.run()
+        assert rc == 0, out
+    base = synced.root / "opt/mediaserver/.deploy-backups"
+    runs = sorted(base.iterdir())
+    assert len(runs) == 5
+    # The newest run holds the last edit.
+    last = runs[-1] / "swag/nginx/proxy-confs/sonarr.subdomain.conf"
+    assert last.read_bytes().endswith(b"# edit 6\n")
+
+
+def test_mode_drift_is_fixed_without_actions(synced):
+    synced.installed("/usr/local/bin/das-thermal-shutdown").chmod(0o644)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == ["install usr/local/bin/das-thermal-shutdown"]
+    assert stat.S_IMODE(synced.installed(
+        "/usr/local/bin/das-thermal-shutdown").stat().st_mode) == 0o755
+
+
+def test_unwritable_stack_target_fails_before_writing(synced):
+    if os.geteuid() == 0:
+        pytest.skip("root writes everything")
+    synced.drift(CONF)
+    synced.drift("/etc/smartd.conf")
+    synced.installed(CONF).chmod(0o444)
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "not writable" in out
+    assert synced.effects(calls) == []
+
+
+# --------------------------------------------------------------------------
+# Validation before anything is written.
+
+
+def test_missing_env_stops_before_installing(synced):
+    synced.drift(COMPOSE)
+    synced.drift("/etc/smartd.conf")
+    synced.installed("/opt/mediaserver/.env").unlink()
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "/opt/mediaserver/.env is missing" in out
+    assert "tools/migrate-secrets" in out
+    assert synced.effects(calls) == []
+    assert synced.installed(COMPOSE).read_bytes().endswith(b"# drift\n")
+
+
+def test_invalid_compose_stops_and_masks_its_output(synced):
+    synced.drift(COMPOSE)
+    synced.drift(CONF)
+    secret = FAKE_ENV["mediaserver"]["OPENVPN_PASSWORD"]
+    (synced.state / "compose-config-fail").write_text(
+        f"error: bad value {secret} near line 3\n")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert MARK not in out
+    assert "${OPENVPN_PASSWORD:?missing from .env}" in out
+    assert "is not valid; nothing was installed" in out
+    assert synced.effects(calls) == ["check compose mediaserver"]
+    assert synced.installed(CONF).read_bytes().endswith(b"# drift\n")
+
+
+def test_compose_validation_uses_server_env_and_project_dir(synced):
+    synced.drift(COMPOSE)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    (call,) = [c["argv"] for c in calls if c["argv"][:2] == ["docker", "compose"]]
+    assert call[call.index("-f") + 1] == str(
+        synced.repo / "stacks/mediaserver/docker-compose.yml")
+    assert call[call.index("--project-directory") + 1] == str(
+        synced.root / "opt/mediaserver")
+    assert call[call.index("--env-file") + 1] == str(
+        synced.root / "opt/mediaserver/.env")
+    assert call[-2:] == ["config", "-q"]
+
+
+def test_compose_validation_ignores_shell_variables(synced):
+    synced.drift(COMPOSE)
+    env = dict(synced.env, OPENVPN_PASSWORD="from-shell",
+               COMPOSE_PROJECT_NAME="wrong")
+    log = synced.tmp / "env-check"
+    # Record the environment compose would see.
+    shim = synced.bin / "shim"
+    shim.write_text(shim.read_text().replace(
+        'if name == "docker":',
+        'if name == "docker" and "config" in args:\n'
+        f'    Path({str(log)!r}).write_text(json.dumps(dict(os.environ)))\n'
+        'if name == "docker":', 1))
+    rc, out, _ = synced.run(env=env)
+    assert rc == 0, out
+    seen = json.loads(log.read_text())
+    assert "OPENVPN_PASSWORD" not in seen
+    assert "COMPOSE_PROJECT_NAME" not in seen
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="no docker CLI")
+def test_compose_validation_with_real_compose(synced):
+    if subprocess.run(["docker", "compose", "version"],
+                      capture_output=True).returncode:
+        pytest.skip("no docker compose")
+    env = dict(synced.env, SHIM_REAL_DOCKER=shutil.which("docker"))
+    synced.drift(COMPOSE)
+    rc, out, _ = synced.run(env=env)
+    assert rc == 0, out
+    # A value missing from .env fails validation, and nothing is installed.
+    values = dict(FAKE_ENV["mediaserver"])
+    del values["KIMAI_DB_PASSWORD"]
+    synced.write_env("mediaserver", values)
+    synced.drift(COMPOSE)
+    rc, out, _ = synced.run(env=env)
+    assert rc == 1, out
+    assert "KIMAI_DB_PASSWORD" in out
+    assert MARK not in out
+    assert synced.installed(COMPOSE).read_bytes().endswith(b"# drift\n")
+
+
+def test_authelia_config_validated_against_candidate(synced):
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    (call,) = [c["argv"] for c in calls if "run" in c["argv"]]
+    cand = synced.repo / "stacks/mediaserver/authelia/configuration.yml"
+    assert f"{cand}:/config/configuration.yml:ro" in call
+    assert call[call.index("-f") + 1] == str(
+        synced.repo / "stacks/mediaserver/docker-compose.yml")
+    assert call[-4:] == ["authelia", "validate-config", "--config",
+                         "/config/configuration.yml"]
+    assert "--rm" in call and "--no-deps" in call
+
+
+def test_invalid_authelia_config_stops_before_installing(synced):
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    (synced.state / "authelia-validate-fail").write_text("error: bad key")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "configuration.yml is not valid" in out
+    assert synced.effects(calls) == ["check authelia"]
+
+
+# --------------------------------------------------------------------------
+# Follow-up actions fire only for their files.
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("/etc/systemd/system/drain-branch.timer",
+     ["install etc/systemd/system/drain-branch.timer",
+      "sudo systemctl daemon-reload"]),
+    ("/etc/systemd/system/mount-das.service",
+     ["install etc/systemd/system/mount-das.service",
+      "sudo systemctl daemon-reload"]),
+    ("/etc/smartd.conf",
+     ["install etc/smartd.conf", "sudo systemctl restart smartd.service"]),
+    ("/etc/conf.d/smartd",
+     ["install etc/conf.d/smartd", "sudo systemctl restart smartd.service"]),
+    ("/usr/local/bin/das-thermal-shutdown",
+     ["install usr/local/bin/das-thermal-shutdown",
+      "sudo systemctl restart smartd.service"]),
+    ("/etc/nut/ups.conf", ["install etc/nut/ups.conf"]),
+    ("/usr/local/bin/relay", ["install usr/local/bin/relay"]),
+    (CONF, ["exec swag nginx -t", "exec swag nginx -s reload"]),
+    ("/opt/mediaserver/authelia/configuration.yml",
+     ["check authelia", "restart authelia"]),
+    ("/opt/mediaserver/scrutiny/config/collector.yaml", ["restart scrutiny"]),
+    (COMPOSE, ["check compose mediaserver",
+               "sudo systemctl reload mediaserver.service"]),
+    ("/opt/pihole/docker-compose.yml",
+     ["check compose pihole",
+      "sudo systemctl reload docker-compose@pihole.service"]),
+])
+def test_follow_up_actions_fire_only_for_their_files(synced, path, expected):
+    synced.drift(path)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == expected
+    if path.startswith("/etc/nut/"):
+        assert "NUT config changed" in out
+    if path.startswith("/etc/systemd/system/"):
+        assert "restarting them is a manual decision" in out
+        assert os.path.basename(path) in out
+
+
+def test_deluge_scripts_copied_only_when_different(synced):
+    p = synced.state / "containers/deluge" / DELUGE.lstrip("/")
+    p.write_text("old\n")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == [f"cp deluge:{DELUGE}"]
+    assert p.read_bytes() == synced.repo_bytes("containers/deluge" + DELUGE)
+
+
+def test_deluge_not_running_is_reported(synced):
+    (synced.state / "running/deluge").unlink()
+    synced.drift(CONF)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert "deluge is not running" in out
+    assert not any(e.startswith("cp ") for e in synced.effects(calls))
+
+
+def test_container_restart_skipped_when_not_running(synced):
+    (synced.state / "running/scrutiny").unlink()
+    synced.drift("/opt/mediaserver/scrutiny/config/collector.yaml")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == []
+    assert "scrutiny is not running" in out
+
+
+def test_no_actions_installs_and_lists_follow_ups(synced):
+    for path in ["/etc/smartd.conf", COMPOSE, CONF,
+                 "/etc/systemd/system/drain-branch.timer",
+                 "/opt/mediaserver/authelia/configuration.yml"]:
+        synced.drift(path)
+    (synced.state / "units/mediaserver.service").write_text("inactive\n")
+    rc, out, calls = synced.run("--no-actions")
+    assert rc == 0, out
+    assert synced.effects(calls) == [
+        "check compose mediaserver", "check authelia", "exec swag nginx -t",
+        "install etc/smartd.conf",
+        "install etc/systemd/system/drain-branch.timer"]
+    for cmd in ["sudo systemctl daemon-reload",
+                "sudo systemctl restart smartd.service",
+                "docker exec swag nginx -s reload",
+                "sudo systemctl reload mediaserver.service",
+                "docker restart authelia"]:
+        assert cmd in out
+    assert synced.installed(COMPOSE).read_bytes() == synced.repo_bytes(
+        "stacks/mediaserver/docker-compose.yml")
+
+
+def test_pihole_reload_skipped_when_inactive(synced):
+    (synced.state / "units/docker-compose@pihole.service").write_text("failed\n")
+    synced.drift("/opt/pihole/docker-compose.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "docker-compose@pihole.service is failed" in out
+    assert synced.effects(calls) == ["check compose pihole"]
+
+
+# --------------------------------------------------------------------------
+# Guards on the mediaserver reload.
+
+
+def _block_inactive(w):
+    (w.state / "units/mediaserver.service").write_text("inactive\n")
+    return "mediaserver.service is inactive, not active"
+
+
+def _block_unmounted(w):
+    (w.state / "mountpoints").write_text("")
+    return "/mnt/merged is not a mountpoint"
+
+
+def _block_drain_active(w):
+    (w.state / "units/drain-branch.service").write_text("active\n")
+    return "drain-branch.service is active"
+
+
+def _block_drain_activating(w):
+    (w.state / "units/drain-branch.service").write_text("activating\n")
+    return "drain-branch.service is activating"
+
+
+def _block_needs_recovery(w):
+    (w.root / "var/lib/drain-branch/needs-recovery").touch()
+    return "/var/lib/drain-branch/needs-recovery exists"
+
+
+def _block_stopped(w):
+    (w.root / "run/drain-branch.stopped").touch()
+    return "/run/drain-branch.stopped exists"
+
+
+@pytest.mark.parametrize("block", [
+    _block_inactive, _block_unmounted, _block_drain_active,
+    _block_drain_activating, _block_needs_recovery, _block_stopped])
+def test_mediaserver_reload_guards(synced, block):
+    reason = block(synced)
+    synced.drift(COMPOSE)
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1, out
+    assert reason in out
+    assert "NOT applied" in out
+    assert "sudo systemctl reload mediaserver.service" in out
+    assert "docker restart authelia" in out
+    effects = synced.effects(calls)
+    assert "sudo systemctl reload mediaserver.service" not in effects
+    assert "restart authelia" not in effects
+    # The new file stays installed.
+    assert synced.installed(COMPOSE).read_bytes() == synced.repo_bytes(
+        "stacks/mediaserver/docker-compose.yml")
+
+
+def test_mediaserver_reload_then_authelia_restart(synced):
+    synced.drift(COMPOSE)
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == [
+        "check compose mediaserver", "check authelia",
+        "sudo systemctl reload mediaserver.service", "restart authelia"]
+
+
+# --------------------------------------------------------------------------
+# nginx -t
+
+
+def test_nginx_failure_rolls_back_and_aborts(synced):
+    conf_rel = "stacks/mediaserver/swag/nginx/proxy-confs/sonarr.subdomain.conf"
+    old_conf = synced.installed(CONF).read_bytes()
+    synced.commit(conf_rel, old_conf.decode() + "broken {\n")
+    new_rel = "stacks/mediaserver/swag/nginx/proxy-confs/new.subdomain.conf"
+    synced.commit(new_rel, "server {}\n")
+    synced.drift("/etc/smartd.conf")
+    (synced.state / "nginx-t").write_text("fail\nok\n")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "rolled back" in out
+    assert "nginx -t after the rollback: ok" in out
+    assert synced.installed(CONF).read_bytes() == old_conf
+    new_path = synced.installed(
+        "/opt/mediaserver/swag/nginx/proxy-confs/new.subdomain.conf")
+    assert not new_path.exists()
+    (stashed,) = (synced.root / "opt/mediaserver/.deploy-backups").glob(
+        "*/rejected/swag/nginx/proxy-confs/new.subdomain.conf")
+    assert stashed.read_text() == "server {}\n"
+    assert synced.effects(calls) == ["exec swag nginx -t", "exec swag nginx -t"]
+    assert synced.installed("/etc/smartd.conf").read_bytes().endswith(b"# drift\n")
+
+
+def test_nginx_still_failing_after_rollback_says_so(synced):
+    synced.drift(CONF)
+    (synced.state / "nginx-t").write_text("fail\nfail\n")
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert "STILL FAILING" in out
+
+
+def test_failed_install_still_runs_follow_ups_for_installed_files(synced):
+    synced.drift("/etc/smartd.conf")
+    synced.drift("/opt/mediaserver/scrutiny/config/collector.yaml")
+    synced.drift("/usr/local/bin/relay")
+    (synced.state / "sudo-install-fail").write_text("relay")
+    rc, out, calls = synced.run()
+    assert rc == 1, out
+    assert "install stopped: installing /usr/local/bin/relay failed" in out
+    assert synced.effects(calls) == [
+        "install etc/smartd.conf", "install usr/local/bin/relay",
+        "sudo systemctl restart smartd.service"]
+    # Files after the failure were left for the next run.
+    assert synced.installed(
+        "/opt/mediaserver/scrutiny/config/collector.yaml"
+    ).read_bytes().endswith(b"# drift\n")
+
+
+def test_proxy_confs_wait_for_swag(synced):
+    (synced.state / "running/swag").unlink()
+    synced.drift(CONF)
+    synced.drift("/etc/smartd.conf")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "swag is not running" in out
+    assert synced.installed(CONF).read_bytes().endswith(b"# drift\n")
+    assert synced.effects(calls) == [
+        "install etc/smartd.conf", "sudo systemctl restart smartd.service"]
+
+
+# --------------------------------------------------------------------------
+# The command runner never touches the DAS chain.
+
+
+@pytest.mark.parametrize("argv", [
+    ["systemctl", "start", "mount-das.service"],
+    ["systemctl", "stop", "mount-das"],
+    ["sudo", "systemctl", "restart", "mergerfs.service"],
+    ["sudo", "systemctl", "--no-block", "start", "mediaserver.service"],
+    ["sudo", "systemctl", "try-restart", "mediaserver"],
+    ["sudo", "systemctl", "reload-or-restart", "mediaserver.service"],
+    ["sudo", "systemctl", "kill", "mergerfs.service"],
+    ["sudo", "systemctl", "stop", "docker.service"],
+    ["sudo", "systemctl", "restart", "smartd.service", "mount-das.service"],
+    ["sudo", "systemctl", "isolate", "rescue.target"],
+    ["sudo", "systemctl", "reload", "mergerfs.service"],
+    ["docker", "compose", "up", "-d"],
+    ["docker", "compose", "-f", "x.yml", "down"],
+    ["docker", "compose", "--project-directory", "/opt", "restart"],
+    ["docker", "restart", "deluge"],
+    ["docker", "stop", "jellyfin"],
+    ["docker", "start", "authelia"],
+])
+def test_runner_refuses(argv):
+    with pytest.raises(deploy.Refused):
+        deploy.check_allowed(argv)
+    with pytest.raises(deploy.Refused):
+        deploy.run(argv)
+
+
+@pytest.mark.parametrize("argv", [
+    ["sudo", "systemctl", "daemon-reload"],
+    ["sudo", "systemctl", "restart", "smartd.service"],
+    ["sudo", "systemctl", "reload", "mediaserver.service"],
+    ["sudo", "systemctl", "reload", "docker-compose@pihole.service"],
+    ["systemctl", "is-active", "mediaserver.service"],
+    ["docker", "restart", "authelia"],
+    ["docker", "compose", "-f", "x", "--project-directory", "y", "-p",
+     "mediaserver", "--env-file", "z", "config", "-q"],
+    ["docker", "compose", "-f", "x", "run", "--rm", "authelia"],
+    ["docker", "exec", "swag", "nginx", "-t"],
+    ["sudo", "install", "-m", "0644", "a", "b"],
+])
+def test_runner_allows(argv):
+    deploy.check_allowed(argv)
+
+
+def test_source_has_no_other_way_to_run_commands():
+    src = DEPLOY.read_text()
+    assert src.count("subprocess.run(") == 1
+    for banned in ("os.system", "os.exec", "os.spawn", "Popen", "check_output",
+                   "check_call", "getoutput"):
+        assert banned not in src, banned
+
+
+# --------------------------------------------------------------------------
+# Secret masking units.
+
+
+def test_redactor_merges_overlapping_secrets():
+    red = deploy.Redactor()
+    red.add("abcd", "${A}")
+    red.add("cdef", "${B}")
+    assert red("x abcdef y abcd z") == "x ${A}${B} y ${A} z"
+
+
+def test_redactor_covers_yaml_quoting():
+    red = deploy.Redactor()
+    red.add("it's $x \"q\" \\", "${V}")
+    for pasted in ["it's $$x \"q\" \\", "it''s $$x \"q\" \\",
+                   "it's $$x \\\"q\\\" \\\\", "it's $x \"q\" \\"]:
+        assert red(f"a: {pasted}") == "a: ${V}", pasted
+
+
+def test_parse_dotenv_follows_compose_quoting():
+    text = textwrap.dedent("""\
+        # comment
+        A='lit $x #y'
+        export B="dq \\" \\\\ \\$z"
+        C=plain #comment
+        D="unterminated
+        """)
+    got = {k: v for k, _, v in deploy.parse_dotenv(text)}
+    assert got == {"A": "lit $x #y", "B": "dq \" \\ $z", "C": "plain",
+                   "D": None}
+
+
+# --------------------------------------------------------------------------
+# Local and remote invocation.
+
+
+def test_refuses_dirty_tree(world):
+    (world.repo / "stray").write_text("x")
+    rc, out, calls = world.run()
+    assert rc == 1
+    assert "not clean" in out
+    assert calls == []
+
+
+def test_expect_commit_mismatch_refused(world):
+    rc, out, calls = world.run("--expect-commit", "0" * 40)
+    assert rc == 1
+    assert "expected 000000000000" in out
+    assert world.effects(calls) == []
+
+
+@pytest.fixture
+def remote(world):
+    origin = world.tmp / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)],
+                   check=True)
+    git(world.repo, "remote", "add", "origin", str(origin))
+    git(world.repo, "push", "-q", "origin", "main")
+    env = dict(world.env, DEPLOY_HOST="fake-server-host")
+    del env["DEPLOY_ROOT"]
+    return world, env
+
+
+def test_remote_runs_over_ssh(remote):
+    world, env = remote
+    head = git(world.repo, "rev-parse", "HEAD").strip()
+    rc, out, calls = world.run("--diff", env=env)
+    assert rc == 0, out
+    (call,) = calls
+    assert call["argv"][:3] == ["ssh", "-t", "fake-server-host"]
+    assert call["argv"][3] == (
+        "cd ~/Source/mediaserver && git pull --ff-only && "
+        f"./deploy --local --expect-commit {head} --diff")
+
+
+def test_remote_clone_override(remote):
+    world, env = remote
+    env["DEPLOY_CLONE"] = "/srv/my clone"
+    rc, out, calls = world.run(env=env)
+    assert rc == 0, out
+    assert calls[0]["argv"][3].startswith("cd '/srv/my clone' && ")
+
+
+def test_remote_refuses_unpushed_head(remote):
+    world, env = remote
+    world.commit("stacks/pihole/docker-compose.yml", "services: {}\n")
+    rc, out, calls = world.run(env=env)
+    assert rc == 1
+    assert "is not origin/main" in out
+    assert calls == []
+
+
+def test_remote_refuses_dirty_tree(remote):
+    world, env = remote
+    (world.repo / "host/etc/smartd.conf").write_text("edited\n")
+    rc, out, calls = world.run(env=env)
+    assert rc == 1
+    assert "not clean" in out
+    assert calls == []

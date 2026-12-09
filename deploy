@@ -1,0 +1,1017 @@
+#!/usr/bin/env python3
+"""Install this repo onto the media server, or show how the server differs.
+
+The repo mirrors the server. Every tracked file under stacks/ and host/ is
+installed byte-for-byte at the same relative path, except *.example files,
+which are never deployed:
+
+    stacks/mediaserver/...      -> /opt/mediaserver/...
+    stacks/pihole/...           -> /opt/pihole/...
+    host/...                    -> /...
+    containers/<name>/<path>    -> docker cp into the running container <name>
+
+From a workstation it refuses a dirty tree or a HEAD that is not origin/main,
+then runs itself on the server over `ssh -t` (after `git pull --ff-only` in
+the server's clone). On the server, or with --local, it works locally:
+
+    deploy --diff         read-only: same / changed / new / extra per file,
+                          with secrets masked; exit 0 in sync, 1 on drift
+    deploy                validate, install, then run only the follow-up
+                          actions the changed files need
+    deploy --no-actions   validate and install; print the follow-ups instead
+
+Safety rules (see CLAUDE.md):
+- Nothing on the server is deleted (except backup runs beyond the last 5)
+  and no existing directory is chowned or chmodded.
+- stacks/ files are written as the invoking user; a replaced file keeps its
+  owner, group and mode. host/ files are installed with sudo, root:root,
+  0755 under /usr/local/bin and 0644 elsewhere. The old copy of every
+  replaced file goes into /opt/<stack>/.deploy-backups/<run>/ (0700).
+- mount-das, mergerfs and mediaserver are never started, stopped or
+  restarted: the command runner refuses it. mediaserver.service is only
+  reloaded, and only while the pool is mounted and no drain-branch run is
+  active or needs attention.
+
+Environment: DEPLOY_HOST (default jstarr-beelink) and DEPLOY_CLONE (default
+~/Source/mediaserver) pick the server and its clone; DEPLOY_ROOT (same as
+--root) treats a directory as the server's / (for tests).
+"""
+
+import argparse
+import difflib
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+
+REPO = Path(__file__).resolve().parent
+DEFAULT_HOST = "jstarr-beelink"
+DEFAULT_CLONE = "~/Source/mediaserver"
+
+STACKS = {"mediaserver": "/opt/mediaserver", "pihole": "/opt/pihole"}
+PROXY_CONFS = "/opt/mediaserver/swag/nginx/proxy-confs"
+LOCAL_BIN = "/usr/local/bin"
+UNIT_DIR = "/etc/systemd/system"
+SMARTD_FILES = {"/etc/smartd.conf", "/etc/conf.d/smartd",
+                "/usr/local/bin/das-thermal-shutdown"}
+NUT_DIR = "/etc/nut"
+AUTHELIA_CONFIG = "/opt/mediaserver/authelia/configuration.yml"
+SCRUTINY_CONFIG = "/opt/mediaserver/scrutiny/config/collector.yaml"
+# Secrets the old hand-edited files may hold that are not in a .env file.
+SECRET_FILES = ["/opt/mediaserver/authelia/smtp_password",
+                "/opt/mediaserver/authelia/oidc/hmac_secret"]
+SECRET_DIRS = ["/opt/mediaserver/authelia/secrets"]
+DRAIN_FLAGS = ["/var/lib/drain-branch/needs-recovery",
+               "/run/drain-branch.stopped"]
+
+BACKUP_DIR = ".deploy-backups"
+KEEP_BACKUP_RUNS = 5
+BACKUP_RUN = re.compile(r"^\d{8}T\d{6}(-\d+)?$")
+
+MIGRATE_HINT = ("create it first: run tools/migrate-secrets on the server "
+                "(see .env.example)")
+
+
+class Fail(Exception):
+    """A precondition or step failed; the message says what to do."""
+
+
+class Refused(Fail):
+    """The runner refused a command this script must never issue."""
+
+
+# --------------------------------------------------------------------------
+# The one command runner. Every external command goes through run(), and
+# check_allowed() refuses anything outside a small allow-list, so no code
+# path can start, stop or restart the DAS chain.
+
+PROTECTED_UNITS = {"mount-das.service", "mergerfs.service",
+                   "mediaserver.service"}
+SYSTEMCTL_READ_ONLY = {"is-active", "is-enabled", "is-failed", "status",
+                       "show", "cat", "list-units"}
+SYSTEMCTL_ALLOWED = {
+    ("daemon-reload",),
+    ("restart", "smartd.service"),
+    ("reload", "mediaserver.service"),
+    ("reload", "docker-compose@pihole.service"),
+}
+DOCKER_READ_ONLY = {"inspect", "exec", "cp"}
+DOCKER_RESTARTABLE = {"authelia", "scrutiny"}
+COMPOSE_ALLOWED = {"config", "run"}
+COMPOSE_VALUE_OPTIONS = {"-f", "--file", "-p", "--project-name",
+                         "--project-directory", "--env-file"}
+
+
+def _unit(name):
+    return name if "." in name else name + ".service"
+
+
+def check_allowed(argv):
+    """Raise Refused unless argv is a command this script may run."""
+    args = [str(a) for a in argv]
+    if args[:1] == ["sudo"]:
+        args = args[1:]
+    if not args:
+        return
+    prog = os.path.basename(args[0])
+    if prog == "systemctl":
+        words = [a for a in args[1:] if not a.startswith("-")]
+        if not words or words[0] in SYSTEMCTL_READ_ONLY:
+            return
+        call = (words[0],) + tuple(_unit(u) for u in words[1:])
+        if call not in SYSTEMCTL_ALLOWED:
+            raise Refused(f"refusing to run: {shlex.join(argv)}")
+    elif prog == "docker":
+        sub = args[1] if len(args) > 1 else ""
+        if sub in DOCKER_READ_ONLY:
+            return
+        if sub == "restart":
+            names = [a for a in args[2:] if not a.startswith("-")]
+            if names and set(names) <= DOCKER_RESTARTABLE:
+                return
+        elif sub == "compose":
+            rest, i = args[2:], 0
+            while i < len(rest):
+                if rest[i] in COMPOSE_VALUE_OPTIONS:
+                    i += 2
+                elif rest[i].startswith("-"):
+                    i += 1
+                else:
+                    break
+            if i < len(rest) and rest[i] in COMPOSE_ALLOWED:
+                return
+        raise Refused(f"refusing to run: {shlex.join(argv)}")
+
+
+def say(msg=""):
+    print(msg, flush=True)
+
+
+def run(argv, *, show=False, capture=None, env=None, cwd=None):
+    """Run argv. capture: None (inherit), "text" (stdout+stderr merged),
+    "stdout" (text, stderr dropped) or "bytes" (stdout bytes, stderr
+    dropped). show prints the command first."""
+    argv = [str(a) for a in argv]
+    check_allowed(argv)
+    if show:
+        say("+ " + shlex.join(argv))
+    kw = {"env": env, "cwd": cwd}
+    if capture == "text":
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                  stdin=subprocess.DEVNULL, text=True, errors="replace")
+    elif capture == "stdout":
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                  stdin=subprocess.DEVNULL, text=True, errors="replace")
+    elif capture == "bytes":
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                  stdin=subprocess.DEVNULL)
+    try:
+        return subprocess.run(argv, **kw)
+    except FileNotFoundError:
+        raise Fail(f"{argv[0]}: command not found") from None
+
+
+def git(*args):
+    proc = run(["git", "-C", REPO, *args], capture="text")
+    if proc.returncode:
+        raise Fail(f"git {' '.join(args)} failed:\n{proc.stdout.strip()}")
+    return proc.stdout
+
+
+# --------------------------------------------------------------------------
+# Secret masking. Every value in the server's .env files (and the Authelia
+# secret files) is replaced before any diff or command output is printed.
+
+
+def parse_dotenv(text):
+    """Yield (name, raw, value) per assignment, following compose's rules:
+    'single' is literal, "double" takes backslash escapes, unquoted ends at
+    " #". value is None when a quote is not closed on the line."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, raw = line.partition("=")
+        if not sep:
+            continue
+        raw = raw.strip()
+        yield key.strip(), raw, _dotenv_value(raw)
+
+
+def _dotenv_value(raw):
+    if raw[:1] == "'":
+        end = raw.find("'", 1)
+        return raw[1:end] if end > 0 else None
+    if raw[:1] == '"':
+        out, i = [], 1
+        while i < len(raw):
+            c = raw[i]
+            if c == '"':
+                return "".join(out)
+            if c == "\\" and i + 1 < len(raw):
+                i += 1
+                c = {"n": "\n", "t": "\t", "r": "\r"}.get(raw[i], raw[i])
+            elif c == "$" and raw[i + 1:i + 2] == "$":
+                i += 1
+            out.append(c)
+            i += 1
+        return None
+    return re.split(r"\s#", raw, maxsplit=1)[0].strip()
+
+
+def _variants(value):
+    """value as it may appear pasted into YAML (plain, quoted, $$-escaped)."""
+    out = set()
+    for v in (value, value.replace("$", "$$")):
+        out.add(v)
+        out.add(v.replace("\\", "\\\\").replace('"', '\\"'))
+        out.add(v.replace("'", "''"))
+    return out
+
+
+class Redactor:
+    def __init__(self):
+        self.secrets = {}   # secret text -> replacement
+        self.withheld = {}  # stack name or "*" -> reason
+
+    def add(self, value, ref):
+        if not value:
+            return
+        for v in _variants(value):
+            self.secrets.setdefault(v, ref)
+
+    def block(self, scope, reason):
+        self.withheld.setdefault(scope, reason)
+
+    def reason(self, stack):
+        return self.withheld.get("*") or self.withheld.get(stack)
+
+    def __call__(self, text):
+        spans = []
+        for secret, ref in self.secrets.items():
+            i = text.find(secret)
+            while i != -1:
+                spans.append((i, i + len(secret), ref))
+                i = text.find(secret, i + 1)
+        if not spans:
+            return text
+        # Merge overlapping matches so no fragment of a secret survives.
+        spans.sort(key=lambda s: (s[0], -s[1]))
+        out, pos, group = [], 0, None
+        for start, end, ref in spans + [(len(text) + 1, 0, None)]:
+            if group and start < group[1]:
+                group[1] = max(group[1], end)
+                if ref not in group[2]:
+                    group[2].append(ref)
+                continue
+            if group:
+                out.append(text[pos:group[0]])
+                out.append("".join(group[2]))
+                pos = group[1]
+            group = [start, end, [ref]]
+        out.append(text[pos:])
+        return "".join(out)
+
+
+def compose_ref(stack, name):
+    """How the repo's compose file refers to NAME, e.g. ${X:?missing...}."""
+    path = REPO / "stacks" / stack / "docker-compose.yml"
+    text = path.read_text() if path.exists() else ""
+    m = re.search(r"\$\{" + re.escape(name) + r"(?:[:?+-][^}]*)?\}", text)
+    return m.group(0) if m else "${" + name + "}"
+
+
+def build_redactor(host):
+    red = Redactor()
+    for stack, base in STACKS.items():
+        env = base + "/.env"
+        try:
+            text = host.path(env).read_text(errors="replace")
+        except FileNotFoundError:
+            red.block(stack, f"{env} is missing, so secrets in the installed "
+                             f"files cannot be masked; {MIGRATE_HINT}")
+            continue
+        except OSError as e:
+            red.block("*", f"cannot read {env} to mask secrets ({e.strerror})")
+            continue
+        for name, raw, value in parse_dotenv(text):
+            ref = compose_ref(stack, name)
+            if value is None:
+                red.block("*", f"cannot parse {name} in {env} (a multi-line "
+                               "value?), so it cannot be masked")
+            red.add(value, ref)
+            red.add(raw, ref)
+    paths = list(SECRET_FILES)
+    for d in SECRET_DIRS:
+        try:
+            paths += [f"{d}/{p.name}" for p in sorted(host.path(d).iterdir())
+                      if p.is_file()]
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            red.block("*", f"cannot list {d} to mask secrets ({e.strerror})")
+    for p in paths:
+        try:
+            value = host.path(p).read_text(errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            red.block("*", f"cannot read {p} to mask secrets ({e.strerror})")
+            continue
+        red.add(value, f"<secret:{p}>")
+        red.add(value.rstrip("\r\n"), f"<secret:{p}>")
+    return red
+
+
+def compose_env(stack):
+    """os.environ without anything that could override the .env file or
+    retarget compose: a shell variable beats .env, so a stale export would
+    let validation pass while the server's .env is missing a value."""
+    names = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)",
+                           (REPO / "stacks" / stack /
+                            "docker-compose.yml").read_text()))
+    return {k: v for k, v in os.environ.items()
+            if k not in names and not k.startswith("COMPOSE_")}
+
+
+# --------------------------------------------------------------------------
+# What is deployable, and how it compares with the server.
+
+
+class Host:
+    """Server paths, optionally under a fake root."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def path(self, p):
+        return self.root / str(p).lstrip("/")
+
+
+class Entry:
+    def __init__(self, rel, kind, target, stack=None, container=None,
+                 mode=None):
+        self.rel = rel              # repo path
+        self.kind = kind            # "stack", "host" or "container"
+        self.target = target        # server (or container) absolute path
+        self.stack = stack          # whose .deploy-backups holds its backups
+        # Whose .env values it may hold: a missing .env withholds its diff.
+        self.scope = stack if kind == "stack" else None
+        self.container = container
+        self.mode = mode            # required mode for host files
+        self.data = (REPO / rel).read_bytes()
+        self.old = None             # installed bytes, None if absent
+        self.old_mode = None
+        self.status = None          # same/changed/new/mode/unknown
+
+    @property
+    def shown(self):
+        if self.kind == "container":
+            return f"{self.container}:{self.target}"
+        return self.target
+
+    @property
+    def content_changed(self):
+        return self.status in ("changed", "new")
+
+
+def discover():
+    entries = []
+    out = git("ls-files", "-z", "--", "stacks", "host", "containers")
+    for rel in sorted(filter(None, out.split("\0"))):
+        if rel.endswith(".example"):
+            continue
+        parts = rel.split("/")
+        if parts[0] == "stacks":
+            if parts[1] not in STACKS:
+                raise Fail(f"{rel}: unknown stack {parts[1]!r}")
+            target = STACKS[parts[1]] + "/" + "/".join(parts[2:])
+            entries.append(Entry(rel, "stack", target, stack=parts[1]))
+        elif parts[0] == "host":
+            target = "/" + "/".join(parts[1:])
+            mode = 0o755 if target.startswith(LOCAL_BIN + "/") else 0o644
+            entries.append(Entry(rel, "host", target, stack="mediaserver",
+                                 mode=mode))
+        else:
+            target = "/" + "/".join(parts[2:])
+            entries.append(Entry(rel, "container", target,
+                                 container=parts[1]))
+    return entries
+
+
+def read_installed(host, target):
+    p = host.path(target)
+    if p.is_dir():
+        raise Fail(f"{target} is a directory, expected a file")
+    try:
+        return p.read_bytes()
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        proc = run(["sudo", "cat", p], capture="bytes")
+        if proc.returncode:
+            raise Fail(f"cannot read {target}") from None
+        return proc.stdout
+
+
+_running = {}
+
+
+def container_running(name):
+    if name not in _running:
+        proc = run(["docker", "inspect", "-f", "{{.State.Running}}", name],
+                   capture="stdout")
+        _running[name] = proc.returncode == 0 and proc.stdout.strip() == "true"
+    return _running[name]
+
+
+def compare(host, entries):
+    for e in entries:
+        if e.kind == "container":
+            if not container_running(e.container):
+                e.status = "unknown"
+                continue
+            proc = run(["docker", "exec", e.container, "cat", e.target],
+                       capture="bytes")
+            e.old = proc.stdout if proc.returncode == 0 else None
+        else:
+            e.old = read_installed(host, e.target)
+        if e.old is not None and e.kind == "host":
+            e.old_mode = host.path(e.target).stat().st_mode & 0o7777
+        if e.old is None:
+            e.status = "new"
+        elif e.old != e.data:
+            e.status = "changed"
+        elif e.kind == "host" and e.old_mode != e.mode:
+            e.status = "mode"
+        else:
+            e.status = "same"
+
+
+def extras(host, entries):
+    """Server files in directories the repo fully owns that it lacks."""
+    tracked = {e.target for e in entries if e.kind != "container"}
+    found = []
+    for d, pattern in ((PROXY_CONFS, "*.conf"), (LOCAL_BIN, "*")):
+        p = host.path(d)
+        if p.is_dir():
+            found += [f"{d}/{f.name}" for f in sorted(p.glob(pattern))
+                      if f"{d}/{f.name}" not in tracked]
+    return found
+
+
+def decode(data):
+    return data.decode("utf-8", errors="replace")
+
+
+def print_diff(e, red):
+    why = red.reason(e.scope)
+    if why:
+        say(f"  (diff withheld: {why})")
+        return
+    old, new = red(decode(e.old)), red(decode(e.data))
+    if old == new:
+        say("  (differs only in masked secret values)")
+        return
+    lines = difflib.unified_diff(
+        old.splitlines(keepends=True), new.splitlines(keepends=True),
+        f"{e.shown} (installed)", f"{e.rel} (repo)", lineterm="\n")
+    for line in lines:
+        if not line.endswith("\n"):
+            line += "\n\\ No newline at end of file\n"
+        sys.stdout.write(line)
+    sys.stdout.flush()
+
+
+def describe(e):
+    if e.status == "mode":
+        return f"mode     {e.shown} (is {e.old_mode:04o}, want {e.mode:04o})"
+    if e.status == "unknown":
+        return f"unknown  {e.shown} ({e.container} is not running)"
+    return f"{e.status:<8} {e.shown}"
+
+
+def do_diff(host, entries, red):
+    for e in entries:
+        say(describe(e))
+        if e.status == "changed":
+            print_diff(e, red)
+    extra = extras(host, entries)
+    for x in extra:
+        say(f"extra    {x} (not in the repo; left alone)")
+    counts = {}
+    for e in entries:
+        counts[e.status] = counts.get(e.status, 0) + 1
+    summary = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
+    say(f"\n{summary}, {len(extra)} extra")
+    drift = extra or any(e.status in ("changed", "new", "mode")
+                         for e in entries)
+    return 1 if drift else 0
+
+
+# --------------------------------------------------------------------------
+# Installing.
+
+
+class Backups:
+    """Old copies of replaced files, one 0700 directory per run and stack."""
+
+    def __init__(self, host):
+        self.host = host
+        self.stamp = time.strftime("%Y%m%dT%H%M%S")
+        self.runs = {}
+
+    def run_dir(self, stack):
+        if stack not in self.runs:
+            base = self.host.path(STACKS[stack]) / BACKUP_DIR
+            if not base.exists():
+                base.mkdir(mode=0o700)
+                base.chmod(0o700)
+            name, n = self.stamp, 1
+            while (base / name).exists():
+                n += 1
+                name = f"{self.stamp}-{n:03d}"
+            (base / name).mkdir(mode=0o700)
+            (base / name).chmod(0o700)
+            self.runs[stack] = base / name
+        return self.runs[stack]
+
+    def _mkparents(self, path):
+        missing = []
+        for parent in path.parents:
+            if parent.exists():
+                break
+            missing.append(parent)
+        for d in reversed(missing):
+            d.mkdir(mode=0o700)
+            d.chmod(0o700)
+
+    def save(self, e):
+        rel = e.target.lstrip("/")
+        if e.kind == "host":
+            rel = "host/" + rel
+        else:
+            rel = rel[len(STACKS[e.stack].lstrip("/")) + 1:]
+        dest = self.run_dir(e.stack) / rel
+        self._mkparents(dest)
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(e.old)
+        return dest
+
+    def stash(self, e):
+        """Move a file this run created into the backup run (rollback)."""
+        rel = e.target.lstrip("/")[len(STACKS[e.stack].lstrip("/")) + 1:]
+        dest = self.run_dir(e.stack) / "rejected" / rel
+        self._mkparents(dest)
+        shutil.move(self.host.path(e.target), dest)
+        return dest
+
+    def prune(self):
+        for stack in self.runs:
+            base = self.host.path(STACKS[stack]) / BACKUP_DIR
+            runs = sorted(p for p in base.iterdir()
+                          if p.is_dir() and BACKUP_RUN.match(p.name))
+            for old in runs[:-KEEP_BACKUP_RUNS]:
+                shutil.rmtree(old)
+
+
+def nearest_existing(p):
+    while not p.exists():
+        p = p.parent
+    return p
+
+
+def preflight(host, entries):
+    """Fail before anything is written if a stacks/ target is not
+    writable by this user."""
+    problems = []
+    stacks = set()
+    for e in entries:
+        if e.kind != "stack" or not e.content_changed:
+            continue
+        stacks.add(e.stack)
+        p = host.path(e.target)
+        target = p if p.exists() else nearest_existing(p)
+        if not os.access(target, os.W_OK):
+            problems.append(f"{e.target}: {target} is not writable by "
+                            f"{os.environ.get('USER', 'this user')}")
+    for stack in stacks | {e.stack for e in entries
+                           if e.kind == "host" and e.content_changed}:
+        base = host.path(STACKS[stack])
+        bdir = base / BACKUP_DIR
+        target = bdir if bdir.exists() else nearest_existing(base)
+        if not os.access(target, os.W_OK | os.X_OK):
+            problems.append(f"backups: {target} is not writable")
+    if problems:
+        raise Fail("cannot install:\n  " + "\n  ".join(problems))
+
+
+def write_stack_file(host, e):
+    """Write in place, so the file keeps its owner, group, mode and inode."""
+    p = host.path(e.target)
+    if e.old is None:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "xb") as f:
+            f.write(e.data)
+    else:
+        with open(p, "r+b") as f:
+            f.write(e.data)
+            f.truncate()
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def install_host_file(host, e):
+    p = host.path(e.target)
+    argv = ["sudo", "install", "-o", "root", "-g", "root",
+            "-m", f"{e.mode:04o}"]
+    if not p.parent.exists():
+        argv.append("-D")
+    proc = run(argv + [REPO / e.rel, p], show=True)
+    if proc.returncode:
+        raise Fail(f"installing {e.target} failed")
+
+
+def validate(host, entries, red):
+    changed = {e.target for e in entries if e.content_changed}
+    for stack, base in STACKS.items():
+        compose = base + "/docker-compose.yml"
+        needs_env = compose in changed or \
+            (stack == "mediaserver" and AUTHELIA_CONFIG in changed)
+        if needs_env and not host.path(base + "/.env").exists():
+            raise Fail(f"{base}/.env is missing; {MIGRATE_HINT}")
+        if compose in changed:
+            say(f"validating {compose} (docker compose config)")
+            run_validation(compose_cmd(host, stack, "config", "-q"), stack,
+                           red, f"the new {compose} is not valid")
+    if AUTHELIA_CONFIG in changed:
+        say(f"validating {AUTHELIA_CONFIG} (authelia validate-config)")
+        cand = REPO / "stacks/mediaserver/authelia/configuration.yml"
+        name = f"deploy-authelia-validate-{os.getpid()}"
+        run_validation(compose_cmd(
+            host, "mediaserver", "run", "--rm", "--no-deps", "-T",
+            "--name", name, "-v", f"{cand}:/config/configuration.yml:ro",
+            "authelia", "authelia", "validate-config",
+            "--config", "/config/configuration.yml"),
+            "mediaserver", red, f"the new {AUTHELIA_CONFIG} is not valid")
+
+
+def compose_cmd(host, stack, *args):
+    base = host.path(STACKS[stack])
+    return ["docker", "compose",
+            "-f", REPO / "stacks" / stack / "docker-compose.yml",
+            "--project-directory", base, "-p", stack,
+            "--env-file", base / ".env", *args]
+
+
+def run_validation(argv, stack, red, failure):
+    proc = run(argv, capture="text", env=compose_env(stack))
+    if proc.stdout.strip():
+        say(red(proc.stdout.rstrip()))
+    if proc.returncode:
+        raise Fail(f"{failure}; nothing was installed")
+
+
+def nginx_test():
+    proc = run(["docker", "exec", "swag", "nginx", "-t"], capture="text")
+    return proc.returncode == 0, proc.stdout.rstrip()
+
+
+class Deploy:
+    def __init__(self, host, entries, red, actions):
+        self.host = host
+        self.entries = entries
+        self.red = red
+        self.actions = actions
+        self.backups = Backups(host)
+        self.pending = []   # undone work: makes the exit status non-zero
+        self.skipped = []   # follow-ups not run because of --no-actions
+        self.changed = set()
+
+    def backup(self, e):
+        if e.status == "changed":
+            dest = self.backups.save(e)
+            say(f"  backup {dest}")
+
+    def run(self):
+        todo = [e for e in self.entries
+                if e.kind != "container" and e.status in
+                ("changed", "new", "mode")]
+        for e in self.entries:
+            if e.status != "same":
+                say(describe(e))
+        for x in extras(self.host, self.entries):
+            say(f"extra    {x} (not in the repo; left alone)")
+        if not todo and not any(e.kind == "container" and e.content_changed
+                                for e in self.entries):
+            say("Already in sync; nothing to do.")
+            return 0
+        preflight(self.host, todo)
+        validate(self.host, todo, self.red)
+
+        confs = [e for e in todo if e.target.startswith(PROXY_CONFS + "/")]
+        if confs:
+            self.install_proxy_confs(confs)
+        try:
+            for e in todo:
+                if e in confs:
+                    continue
+                say(f"installing {e.target}")
+                self.backup(e)
+                if e.kind == "stack":
+                    write_stack_file(self.host, e)
+                else:
+                    install_host_file(self.host, e)
+                if e.content_changed:
+                    self.changed.add(e.target)
+        except (Fail, OSError) as err:
+            # Still run the follow-ups for what did get installed: a re-run
+            # sees those files as in sync and would never run them.
+            self.pending.append(f"install stopped: {err}. The files after it "
+                                "were not installed; fix this and run deploy "
+                                "again.")
+        self.backups.prune()
+        self.follow_up()
+        self.report()
+        return 1 if self.pending else 0
+
+    def install_proxy_confs(self, confs):
+        if not container_running("swag"):
+            self.pending.append(
+                "swag is not running, so the proxy confs cannot be tested "
+                "with nginx -t and were NOT installed: "
+                + ", ".join(e.target for e in confs)
+                + ". Run deploy again once swag is up.")
+            return
+        for e in confs:
+            say(f"installing {e.target}")
+            self.backup(e)
+            write_stack_file(self.host, e)
+        ok, out = nginx_test()
+        if ok:
+            self.changed.update(e.target for e in confs)
+            return
+        say(self.red(out))
+        say("nginx -t failed: restoring the previous proxy confs")
+        for e in confs:
+            if e.old is None:
+                say(f"  moved {e.target} to {self.backups.stash(e)}")
+            else:
+                with open(self.host.path(e.target), "r+b") as f:
+                    f.write(e.old)
+                    f.truncate()
+                say(f"  restored {e.target}")
+        ok, out = nginx_test()
+        if not ok:
+            say(self.red(out))
+        raise Fail("nginx -t rejected the new proxy confs; they were rolled "
+                   "back and nothing else was installed. nginx -t after the "
+                   "rollback: " + ("ok" if ok else "STILL FAILING, fix swag "
+                                   "by hand"))
+
+    def act(self, argv, why):
+        cmd = shlex.join(str(a) for a in argv)
+        if not self.actions:
+            self.skipped.append(f"{cmd}   # {why}")
+            return None
+        proc = run(argv, show=True)
+        if proc.returncode:
+            self.pending.append(f"{cmd} failed (exit {proc.returncode}); "
+                                f"{why}")
+            return False
+        return True
+
+    def follow_up(self):
+        changed = self.changed
+        units = sorted(t for t in changed if t.startswith(UNIT_DIR + "/"))
+        if units:
+            self.act(["sudo", "systemctl", "daemon-reload"],
+                     "unit files changed")
+            say("systemd units changed (daemon-reload only; restarting them "
+                "is a manual decision):")
+            for u in units:
+                say(f"  {os.path.basename(u)}")
+        if changed & SMARTD_FILES:
+            self.act(["sudo", "systemctl", "restart", "smartd.service"],
+                     "smartd config or das-thermal-shutdown changed")
+        nut = sorted(t for t in changed if t.startswith(NUT_DIR + "/"))
+        if nut:
+            say("NUT config changed: " + ", ".join(nut) + ". Nothing was "
+                "restarted; restart nut.target by hand when convenient, and "
+                "test with `sudo upsmon -c fsd` only if you mean to "
+                "power-cycle everything.")
+        if any(t.startswith(PROXY_CONFS + "/") for t in changed):
+            self.act(["docker", "exec", "swag", "nginx", "-s", "reload"],
+                     "proxy confs changed")
+
+        reloaded = None
+        if "/opt/mediaserver/docker-compose.yml" in changed:
+            reloaded = self.reload_mediaserver()
+        if AUTHELIA_CONFIG in changed:
+            if reloaded is False:
+                self.pending.append(
+                    "authelia was not restarted either: the new "
+                    "configuration.yml needs the new compose environment. "
+                    "After the reload, run: docker restart authelia")
+            else:
+                self.restart_container("authelia", "configuration.yml changed")
+        if SCRUTINY_CONFIG in changed:
+            self.restart_container("scrutiny", "collector.yaml changed")
+        if "/opt/pihole/docker-compose.yml" in changed:
+            unit = "docker-compose@pihole.service"
+            state = unit_state(unit) if self.actions else "active"
+            if state == "active":
+                self.act(["sudo", "systemctl", "reload", unit],
+                         "pihole compose file changed")
+            else:
+                self.pending.append(
+                    f"{unit} is {state}, so it was not reloaded; it uses the "
+                    f"new /opt/pihole/docker-compose.yml when it starts.")
+        known = {t for t in changed if t.startswith(UNIT_DIR + "/")
+                 or t.startswith(NUT_DIR + "/") or t in SMARTD_FILES
+                 or t.startswith(PROXY_CONFS + "/")
+                 or t in {AUTHELIA_CONFIG, SCRUTINY_CONFIG,
+                          "/opt/mediaserver/docker-compose.yml",
+                          "/opt/pihole/docker-compose.yml"}}
+        for t in sorted(changed - known):
+            if t.startswith(LOCAL_BIN + "/"):
+                continue  # scripts take effect on their next run
+            say(f"note: no follow-up action is defined for {t}")
+        self.copy_into_containers()
+
+    def reload_mediaserver(self):
+        argv = ["sudo", "systemctl", "reload", "mediaserver.service"]
+        if not self.actions:
+            return self.act(argv, "mediaserver compose file changed; only "
+                            "with the pool mounted and no drain-branch run")
+        why = mediaserver_reload_blockers(self.host)
+        if why:
+            self.pending.append(
+                "/opt/mediaserver/docker-compose.yml is installed but NOT "
+                "applied: mediaserver.service was not reloaded because\n"
+                + "".join(f"    - {w}\n" for w in why)
+                + "  Once mediaserver.service is active, /mnt/merged is "
+                "mounted, drain-branch.service is not running and neither "
+                + " nor ".join(DRAIN_FLAGS) + " exists, run:\n"
+                "    sudo systemctl reload mediaserver.service")
+            return False
+        return self.act(argv, "mediaserver compose file changed")
+
+    def restart_container(self, name, why):
+        if self.actions and not container_running(name):
+            say(f"note: {name} is not running; it reads the new config "
+                "when mediaserver.service starts it")
+            return
+        self.act(["docker", "restart", name], why)
+
+    def copy_into_containers(self):
+        for e in self.entries:
+            if e.kind != "container":
+                continue
+            if e.status == "unknown":
+                say(f"note: {e.container} is not running, so {e.rel} was not "
+                    f"checked or copied; run deploy again once it is up")
+            elif e.content_changed:
+                self.act(["docker", "cp", REPO / e.rel,
+                          f"{e.container}:{e.target}"],
+                         f"{e.rel} differs from the copy in {e.container}")
+
+    def report(self):
+        if self.skipped:
+            say("\nNot run (--no-actions); run these yourself when ready:")
+            for s in self.skipped:
+                say(f"  {s}")
+        if self.backups.runs:
+            say("\nBackups: " + ", ".join(str(p) for p in
+                                          self.backups.runs.values()))
+        if self.pending:
+            say("\nNOT DONE:")
+            for p in self.pending:
+                say(f"  * {p}")
+        else:
+            say("\nDone.")
+
+
+def unit_state(unit):
+    proc = run(["systemctl", "is-active", unit], capture="stdout")
+    return (proc.stdout.strip().splitlines() or ["unknown"])[0]
+
+
+def mediaserver_reload_blockers(host):
+    why = []
+    state = unit_state("mediaserver.service")
+    if state != "active":
+        why.append(f"mediaserver.service is {state}, not active")
+    if run(["mountpoint", "-q", host.path("/mnt/merged")]).returncode != 0:
+        why.append("/mnt/merged is not a mountpoint (the pool is not mounted)")
+    state = unit_state("drain-branch.service")
+    if state in ("active", "activating", "deactivating", "reloading",
+                 "refreshing"):
+        why.append(f"drain-branch.service is {state}")
+    for flag in DRAIN_FLAGS:
+        if os.path.lexists(host.path(flag)):
+            why.append(f"{flag} exists (a drain-branch run needs attention)")
+    return why
+
+
+# --------------------------------------------------------------------------
+# Entry points.
+
+
+def require_clean():
+    dirty = git("status", "--porcelain")
+    if dirty.strip():
+        raise Fail("the working tree is not clean; commit or stash first:\n"
+                   + dirty.rstrip())
+
+
+def local_main(args, root):
+    if os.geteuid() == 0:
+        raise Fail("run deploy as your own user, not root: stacks/ files "
+                   "must be written as that user (it uses sudo for host/)")
+    require_clean()
+    head = git("rev-parse", "HEAD").strip()
+    if args.expect_commit and head != args.expect_commit:
+        raise Fail(f"the server clone is at {head[:12]}, expected "
+                   f"{args.expect_commit[:12]} after git pull --ff-only")
+    _running.clear()
+    host = Host(root)
+    if str(root) != "/":
+        say(f"(server root: {root})")
+    say(f"deploying {head[:12]} from {REPO}")
+    entries = discover()
+    compare(host, entries)
+    red = build_redactor(host)
+    if args.diff:
+        return do_diff(host, entries, red)
+    return Deploy(host, entries, red, actions=not args.no_actions).run()
+
+
+def remote_clone_path(clone):
+    if clone == "~" or clone.startswith("~/"):
+        return "~/" + shlex.quote(clone[2:]) if clone[2:] else "~"
+    return shlex.quote(clone)
+
+
+def remote_main(args):
+    require_clean()
+    git("fetch", "--quiet", "origin")
+    head = git("rev-parse", "HEAD").strip()
+    upstream = git("rev-parse", "origin/main").strip()
+    if head != upstream:
+        raise Fail(f"HEAD {head[:12]} is not origin/main ({upstream[:12]}); "
+                   "push (or pull) first, so the server deploys exactly "
+                   "this commit")
+    host = os.environ.get("DEPLOY_HOST", DEFAULT_HOST)
+    clone = os.environ.get("DEPLOY_CLONE", DEFAULT_CLONE)
+    flags = ["--local", "--expect-commit", head]
+    if args.diff:
+        flags.append("--diff")
+    if args.no_actions:
+        flags.append("--no-actions")
+    cmd = (f"cd {remote_clone_path(clone)} && git pull --ff-only && "
+           f"./deploy {shlex.join(flags)}")
+    return run(["ssh", "-t", host, cmd], show=True).returncode
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--diff", action="store_true",
+                   help="show how the server differs; change nothing")
+    p.add_argument("--no-actions", action="store_true",
+                   help="install files only; print the follow-up actions")
+    p.add_argument("--local", action="store_true",
+                   help="work on this machine instead of over ssh")
+    p.add_argument("--root", default=os.environ.get("DEPLOY_ROOT"),
+                   help="treat DIR as the server's / (implies --local)")
+    p.add_argument("--expect-commit", metavar="SHA",
+                   help="refuse unless HEAD is SHA (set by the ssh hop)")
+    args = p.parse_args(argv)
+    if args.diff and args.no_actions:
+        p.error("--diff and --no-actions do not combine")
+    sys.stdout.reconfigure(line_buffering=True)
+    server = os.environ.get("DEPLOY_HOST", DEFAULT_HOST).split(".")[0]
+    local = args.local or args.root or \
+        socket.gethostname().split(".")[0] == server
+    try:
+        if local:
+            return local_main(args, Path(args.root or "/").resolve())
+        return remote_main(args)
+    except Fail as e:
+        say(f"deploy: {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
