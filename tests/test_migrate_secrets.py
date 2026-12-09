@@ -381,11 +381,43 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         build_tree(self.root)
         existing = self.root / "opt/pihole/.env"
         existing.write_text("PIHOLE_PASSWORD='kept'\n")
+        existing.chmod(0o600)
         rc, out = run_tool(self.root)
         self.assertEqual(rc, 0, out)
         self.assertEqual(existing.read_text(), "PIHOLE_PASSWORD='kept'\n")
-        self.assertIn("left alone", out)
+        self.assertIn("checked, left alone", out)
         self.assertTrue((self.root / "opt/mediaserver/.env").exists())
+        self.assertNoSecrets(out)
+
+    def test_rerun_checks_what_it_wrote(self):
+        build_tree(self.root)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 0, out)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("passed its checks", out)
+
+    def test_incomplete_existing_targets_are_problems(self):
+        build_tree(self.root)
+        env = self.root / "opt/mediaserver/.env"
+        env.write_text("OPENVPN_USER='u'\nOPENVPN_PASSWORD=''\nGLUETUN_API_KEY='YOUR_X'\n"
+                       "KIMAI_DB_PASSWORD='unclosed\n")
+        env.chmod(0o644)
+        secret = self.root / "opt/mediaserver/authelia/secrets/session_secret"
+        secret.parent.mkdir(mode=0o750)
+        secret.write_text("")
+        secret.chmod(0o604)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        for problem in ["mode 0644, want 0600", "OPENVPN_PASSWORD is missing or empty",
+                        "GLUETUN_API_KEY is still a placeholder",
+                        "KIMAI_DB_PASSWORD has an unclosed quote",
+                        "CLOUDFLARE_API_TOKEN is missing or empty",
+                        "but empty", "mode 0604, want 0640"]:
+            self.assertIn(problem, out)
+        self.assertNotIn("KIMAI_DB_PASSWORD_URL is missing", out)  # optional
+        self.assertIn("Nothing written", out)
+        self.assertFalse((self.root / "opt/pihole/.env").exists())
         self.assertNoSecrets(out)
 
 
