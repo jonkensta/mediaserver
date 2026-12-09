@@ -1200,6 +1200,35 @@ def test_failed_install_still_runs_follow_ups_for_installed_files(synced):
     ).read_bytes().endswith(b"# drift\n")
 
 
+def test_failed_follow_up_is_redone_by_the_next_run(synced):
+    synced.drift("/etc/systemd/system/drain-branch.timer")
+    (synced.state / "systemctl-results").write_text("fail\n")
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert "daemon-reload failed" in out
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert "pending  /etc/systemd/system/drain-branch.timer" in out
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == ["sudo systemctl daemon-reload"]
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert "Already in sync" in out
+
+
+def test_deferred_mediaserver_reload_is_redone_by_the_next_run(synced):
+    (synced.state / "units/drain-branch.service").write_text("active\n")
+    synced.drift(COMPOSE)
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert "NOT applied" in out
+    (synced.state / "units/drain-branch.service").write_text("inactive\n")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert "sudo systemctl reload mediaserver.service" in synced.effects(calls)
+
+
 def test_proxy_confs_wait_for_swag(synced):
     (synced.state / "running/swag").unlink()
     synced.drift(CONF)

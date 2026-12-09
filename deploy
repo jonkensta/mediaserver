@@ -74,6 +74,9 @@ DRAIN_FLAGS = ["/var/lib/drain-branch/needs-recovery",
                "/run/drain-branch.stopped"]
 
 BACKUP_DIR = ".deploy-backups"
+# Targets installed by a run whose follow-ups did not all complete: the next
+# run redoes their follow-ups even though the files are then in sync.
+PENDING_FILE = "/opt/mediaserver/" + BACKUP_DIR + "/pending-follow-ups"
 KEEP_BACKUP_RUNS = 5
 BACKUP_RUN = re.compile(r"^\d{8}T\d{6}(-\d+)?$")
 
@@ -627,7 +630,37 @@ def describe(e):
     return f"{e.status:<8} {e.shown}"
 
 
+def load_leftovers(host):
+    try:
+        text = host.path(PENDING_FILE).read_text()
+    except FileNotFoundError:
+        return set()
+    except OSError as e:
+        raise Fail(f"cannot read {PENDING_FILE} ({e.strerror})") from None
+    return {line for line in text.splitlines() if line.startswith("/")}
+
+
+def save_leftovers(host, targets):
+    p = host.path(PENDING_FILE)
+    if not targets:
+        if p.exists():
+            p.unlink()
+        return
+    if not p.parent.exists():
+        p.parent.mkdir(mode=0o700)
+        p.parent.chmod(0o700)
+    tmp = p.with_name(p.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("".join(t + "\n" for t in sorted(targets)))
+    os.replace(tmp, p)
+
+
 def do_diff(host, entries, red):
+    leftovers = load_leftovers(host)
+    for t in sorted(leftovers):
+        say(f"pending  {t} (installed, but its follow-ups did not finish; "
+            "deploy redoes them)")
     for e in entries:
         say(describe(e))
         if e.status == "changed":
@@ -640,8 +673,8 @@ def do_diff(host, entries, red):
         counts[e.status] = counts.get(e.status, 0) + 1
     summary = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
     say(f"\n{summary}, {len(extra)} extra")
-    drift = extra or any(e.status in ("changed", "new", "mode")
-                         for e in entries)
+    drift = extra or leftovers or any(e.status in ("changed", "new", "mode")
+                                      for e in entries)
     return 1 if drift else 0
 
 
@@ -883,6 +916,7 @@ class Deploy:
         self.pending = []   # undone work: makes the exit status non-zero
         self.skipped = []   # follow-ups not run because of --no-actions
         self.changed = set()
+        self.leftovers = set()
 
     def backup(self, e):
         if e.status == "changed":
@@ -898,8 +932,12 @@ class Deploy:
                 say(describe(e))
         for x in extras(self.host, self.entries):
             say(f"extra    {x} (not in the repo; left alone)")
-        if not todo and not any(e.kind == "container" and e.content_changed
-                                for e in self.entries):
+        self.leftovers = load_leftovers(self.host)
+        for t in sorted(self.leftovers):
+            say(f"pending  {t} (follow-ups left over from an earlier run)")
+        if not todo and not self.leftovers and not any(
+                e.kind == "container" and e.content_changed
+                for e in self.entries):
             say("Already in sync; nothing to do.")
             return 0
         preflight(self.host, todo)
@@ -934,7 +972,16 @@ class Deploy:
                                 "were not installed; fix this and run deploy "
                                 "again.")
         self.backups.prune()
+        self.changed |= self.leftovers
         self.follow_up()
+        if self.actions:
+            # Anything left undone: keep every target, so the next run redoes
+            # their follow-ups (all of them are safe to repeat).
+            try:
+                save_leftovers(self.host, self.changed if self.pending else ())
+            except OSError as err:
+                self.pending.append(f"could not record follow-ups for the "
+                                    f"next run in {PENDING_FILE}: {err}")
         self.report()
         return 1 if self.pending else 0
 
@@ -1049,9 +1096,13 @@ class Deploy:
         self.copy_into_containers()
 
     def needs_sudo(self, todo):
-        return any(e.kind == "host" for e in todo) or (self.actions and any(
-            e.target in (MEDIA_COMPOSE, PIHOLE_COMPOSE, AUTHELIA_CONFIG)
-            for e in todo))
+        if any(e.kind == "host" for e in todo):
+            return True
+        targets = {e.target for e in todo} | self.leftovers
+        return self.actions and any(
+            t in (MEDIA_COMPOSE, PIHOLE_COMPOSE, AUTHELIA_CONFIG)
+            or t in SMARTD_FILES or t.startswith(UNIT_DIR + "/")
+            for t in targets)
 
     def reload_mediaserver(self):
         argv = ["sudo", "systemctl", "reload", "mediaserver.service"]
