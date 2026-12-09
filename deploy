@@ -22,6 +22,7 @@ same commit). On the server, or with --local, it works locally:
                           fail or are deferred are recorded and redone by
                           the next run
     deploy --no-actions   validate and install; print the follow-ups instead
+                          (and record them: the next plain run does them)
 
 Safety rules (see CLAUDE.md):
 - Nothing on the server is deleted (except backup runs beyond the last 5)
@@ -1290,11 +1291,17 @@ class Deploy:
             # files are in sync now, so only the record makes a re-run act.
             self.pending.append(f"follow-ups stopped: {err}. The next run "
                                 "redoes them.")
+        # Anything left undone, or skipped by --no-actions: keep every
+        # target, so the next run redoes their follow-ups (all of them are
+        # safe to repeat). Otherwise a plain run after --no-actions would
+        # find the files in sync and never apply them.
         if self.actions:
-            # Anything left undone: keep every target, so the next run redoes
-            # their follow-ups (all of them are safe to repeat).
+            record = self.changed if self.pending else ()
+        else:
+            record = self.changed if self.pending or self.skipped else None
+        if record is not None:
             try:
-                save_leftovers(self.host, self.changed if self.pending else ())
+                save_leftovers(self.host, record)
             except OSError as err:
                 self.pending.append(f"could not record follow-ups for the "
                                     f"next run in {PENDING_FILE}: {err}")
@@ -1612,6 +1619,8 @@ class Deploy:
             say("\nNot run (--no-actions); run these yourself when ready:")
             for s in self.skipped:
                 say(f"  {s}")
+            say("They are recorded: the next ./deploy without --no-actions "
+                "runs them (again, if you already have).")
         if self.backups.runs:
             say("\nBackups: " + ", ".join(str(p) for p in
                                           self.backups.runs.values()))

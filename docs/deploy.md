@@ -79,6 +79,12 @@ From the workstation (the default when the short hostname is not
 ./deploy --no-actions  # install only; print the follow-up commands
 ```
 
+`--no-actions` puts new files live without applying them: a crashed
+container restarted by `on-failure` then reads them with whatever else it
+had. Its follow-ups are recorded like undone ones (below), so the next plain
+`./deploy` runs them even if you already did by hand. Do not use it for the
+cutover.
+
 The workstation side refuses a dirty tree (untracked files included), runs
 `git fetch origin` and refuses unless `HEAD` is `origin/main`, so push first.
 It then runs over `ssh -t`, in the server clone:
@@ -199,7 +205,8 @@ the reload is blocked.
 Anything not done (a blocked reload, a failed command, an install that
 stopped partway) is listed under "NOT DONE", makes the exit status 1, and is
 recorded in `/opt/mediaserver/.deploy-backups/pending-follow-ups`; the next
-`./deploy` redoes those follow-ups even though the files are in sync.
+`./deploy` redoes those follow-ups even though the files are in sync. The
+follow-ups a `--no-actions` run printed are recorded the same way.
 
 ### What deploy will never do
 

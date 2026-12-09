@@ -1109,6 +1109,23 @@ def test_no_actions_installs_and_lists_follow_ups(synced):
         "stacks/mediaserver/docker-compose.yml")
 
 
+def test_no_actions_follow_ups_are_done_by_the_next_run(synced):
+    # Otherwise the next run finds the files in sync and says so, while
+    # smartd (or authelia) still runs the old config.
+    synced.drift("/etc/smartd.conf")
+    rc, out, calls = synced.run("--no-actions")
+    assert rc == 0, out
+    assert synced.effects(calls) == ["install etc/smartd.conf"]
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert "pending  /etc/smartd.conf" in out
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == ["sudo systemctl try-restart smartd.service"]
+    rc, out, _ = synced.run()
+    assert "Already in sync" in out
+
+
 def test_pihole_reload_skipped_when_inactive(synced):
     (synced.state / "units/docker-compose@pihole.service").write_text("failed\n")
     synced.drift("/opt/pihole/docker-compose.yml")
