@@ -360,6 +360,32 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertNoSecrets(out)
 
 
+class UnescapeDollarsTests(unittest.TestCase):
+    LITERAL = {"pass$5": "pass$5", "end$": "end$", "a$-b": "a$-b", "a$ b": "a$ b",
+               "a$$b": "a$b", "a$$$5": "a$$5", "$$$$": "$$"}
+    INTERPOLATED = ["a$b", "a$_b", "a${b}", "a$$$b", "${"]
+
+    def test_literal_dollars_are_kept(self):
+        for raw, want in self.LITERAL.items():
+            self.assertEqual(migrate.unescape_dollars(raw), want, raw)
+
+    def test_interpolation_is_refused(self):
+        for raw in self.INTERPOLATED:
+            with self.assertRaises(migrate.Unsupported, msg=raw):
+                migrate.unescape_dollars(raw)
+
+    @unittest.skipUnless(compose_works(), "docker compose is not available")
+    def test_compose_agrees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            names = {f"V{i}": raw for i, raw in enumerate(self.LITERAL)}
+            Path(tmp, "docker-compose.yml").write_text(
+                "services:\n  a:\n    image: busybox\n    environment:\n"
+                + "".join(f"      - {json.dumps(k + '=' + v)}\n" for k, v in names.items()))
+            env = compose_env(Path(tmp, "docker-compose.yml"), tmp)["a"]
+            for k, raw in names.items():
+                self.assertEqual(env[k].replace("$$", "$"), self.LITERAL[raw], raw)
+
+
 class DotenvQuoteTests(unittest.TestCase):
     @unittest.skipUnless(compose_works(), "docker compose is not available")
     def test_compose_reads_back_every_value(self):
