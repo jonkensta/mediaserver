@@ -39,7 +39,8 @@ MARK = "SEKRIT"
 FAKE = {
     "YOUR_VPN_USERNAME": "p1234SEKRIT01",  # plain, pasted unquoted
     "YOUR_VPN_PASSWORD": "pa$s w0rd #1 = 'sq' \"dq\" \\ SEKRIT02",
-    "YOUR_GLUETUN_API_KEY": "k$ey \"json\" #SEKRIT03=",
+    # Inside a JSON string in compose, so no " or \\ (migration refuses those).
+    "YOUR_GLUETUN_API_KEY": "k$ey 'json' #SEKRIT03=",
     "YOUR_KIMAI_DB_PASSWORD": "db$pw#SEKRIT04 x",
     "YOUR_KIMAI_DB_ROOT_PASSWORD": "root ${HOME} $$ SEKRIT05",
     "YOUR_KIMAI_ADMIN_EMAIL": "admin+SEKRIT06@example.com",
@@ -224,6 +225,12 @@ class MigrateSecretsTests(unittest.TestCase):
                                      FAKE["YOUR_FASTMAIL_LOGIN"])
                 self.assertEqual(got, old[service], f"{stack}/{service}")
 
+    def test_gluetun_role_is_still_valid_json(self):
+        self.assertEqual(self.rc, 0, self.output)
+        role = self.new["mediaserver"]["gluetun"]["HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE"]
+        self.assertEqual(json.loads(role.replace("$$", "$")),
+                         {"auth": "apikey", "apikey": FAKE["YOUR_GLUETUN_API_KEY"]})
+
     def test_authelia_secret_files(self):
         self.assertEqual(self.rc, 0, self.output)
         secrets = self.root / "opt/mediaserver/authelia/secrets"
@@ -358,6 +365,20 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertIn("left alone", out)
         self.assertTrue((self.root / "opt/mediaserver/.env").exists())
         self.assertNoSecrets(out)
+
+
+class GluetunApiKeyTests(unittest.TestCase):
+    def test_spacing_and_order_do_not_matter(self):
+        for value in ['{"auth":"apikey","apikey":"k1"}', '{ "apikey": "k1", "auth": "apikey" }',
+                      '{"auth":"apikey",\n "apikey":"\\u006b1"}']:
+            self.assertEqual(migrate.gluetun_api_key(value), "k1", value)
+
+    def test_other_shapes_are_refused(self):
+        for value in ['{"auth":"apikey"}', '{"auth":"basic","apikey":"k"}', "not json",
+                      '{"auth":"apikey","apikey":"k","x":1}', '{"auth":"apikey","apikey":3}',
+                      '{"auth":"apikey","apikey":"a\\"b"}', '{"auth":"apikey","apikey":"a\\\\b"}']:
+            with self.assertRaises(migrate.Unsupported, msg=value):
+                migrate.gluetun_api_key(value)
 
 
 class UnescapeDollarsTests(unittest.TestCase):
