@@ -249,7 +249,8 @@ Time tracking (`kimai` + `kimai-db` services). `kimai-db` lives on the
 compose-managed `kimai` network, which is `internal: true` — only the kimai app
 can reach it and it has no route out. `.env` variables:
 `KIMAI_DB_PASSWORD` (used twice: MYSQL_PASSWORD and inside DATABASE_URL, so
-keep it URL-safe), `KIMAI_DB_ROOT_PASSWORD`, `KIMAI_ADMIN_EMAIL`,
+keep it URL-safe, or also set `KIMAI_DB_PASSWORD_URL` to its percent-encoded
+form), `KIMAI_DB_ROOT_PASSWORD`, `KIMAI_ADMIN_EMAIL`,
 `KIMAI_ADMIN_PASSWORD` (ADMINMAIL/ADMINPASS create the superadmin on
 first start only). The proxy conf in `stacks/mediaserver/swag/nginx/proxy-confs/kimai.subdomain.conf`
 is the SWAG sample with `upstream_port` changed to 8001 — the

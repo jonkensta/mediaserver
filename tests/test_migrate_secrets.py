@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -106,13 +107,16 @@ def paste_compose(text, fake):
         if item.startswith('"'):
             item = json.loads(item)
         names = re.findall(r"YOUR_[A-Z0-9_]+", item)
-        if all(SAFE.fullmatch(fake[n]) for n in names):
+        # A URL holds the password percent-encoded, as Doctrine decodes it.
+        values = {n: urllib.parse.quote(fake[n], safe="") if item.startswith("DATABASE_URL=")
+                  else fake[n] for n in names}
+        if all(SAFE.fullmatch(values[n]) for n in names):
             for n in names:
-                item = item.replace(n, fake[n])
+                item = item.replace(n, values[n])
             out.append(m[1] + item + m[3])
             continue
         for n in names:
-            item = item.replace(n, fake[n])
+            item = item.replace(n, values[n])
         out.append(m[1] + json.dumps(item.replace("$", "$$")) + m[3])
     return "".join(out)
 
@@ -224,6 +228,15 @@ class MigrateSecretsTests(unittest.TestCase):
                     self.assertEqual(got.pop("AUTHELIA_NOTIFIER_SMTP_USERNAME").replace("$$", "$"),
                                      FAKE["YOUR_FASTMAIL_LOGIN"])
                 self.assertEqual(got, old[service], f"{stack}/{service}")
+
+    def test_kimai_url_holds_the_encoded_password(self):
+        self.assertEqual(self.rc, 0, self.output)
+        url = self.new["mediaserver"]["kimai"]["DATABASE_URL"].replace("$$", "$")
+        password = url[len(migrate.KIMAI_URL_PREFIX):-len(migrate.KIMAI_URL_SUFFIX)]
+        self.assertNotEqual(password, FAKE["YOUR_KIMAI_DB_PASSWORD"])
+        self.assertEqual(urllib.parse.unquote(password), FAKE["YOUR_KIMAI_DB_PASSWORD"])
+        env = (self.root / "opt/mediaserver/.env").read_text()
+        self.assertIn("KIMAI_DB_PASSWORD_URL=", env)
 
     def test_gluetun_role_is_still_valid_json(self):
         self.assertEqual(self.rc, 0, self.output)
@@ -354,6 +367,15 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(secrets.stat().st_mode), 0o750)
         for path in secrets.iterdir():
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+
+    def test_url_safe_kimai_password_needs_no_url_variable(self):
+        build_tree(self.root, fake=dict(FAKE, YOUR_KIMAI_DB_PASSWORD="dbpw-SEKRIT04"))
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"KIMAI_DB_PASSWORD_URL\s+not needed")
+        env = (self.root / "opt/mediaserver/.env").read_text()
+        self.assertNotIn("KIMAI_DB_PASSWORD_URL", env)
+        self.assertNoSecrets(out)
 
     def test_existing_target_is_left_alone(self):
         build_tree(self.root)

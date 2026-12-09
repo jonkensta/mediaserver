@@ -258,7 +258,9 @@ services:
       # Docker bridge ranges, so X-Forwarded-Proto from SWAG is trusted and
       # generated URLs are https.
       - TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1,::1
-      - "DATABASE_URL=mysql://kimai:${KIMAI_DB_PASSWORD:?missing from .env}@kimai-db/kimai?charset=utf8mb4&serverVersion=8.3.0"
+      # The password is percent-decoded from the URL: KIMAI_DB_PASSWORD_URL is
+      # its encoded form, needed only if it is not URL-safe (see .env.example).
+      - "DATABASE_URL=mysql://kimai:${KIMAI_DB_PASSWORD_URL:-${KIMAI_DB_PASSWORD:?missing from .env}}@kimai-db/kimai?charset=utf8mb4&serverVersion=8.3.0"
     volumes:
       - ./kimai/data:/opt/kimai/var/data
       - ./kimai/plugins:/opt/kimai/var/plugins

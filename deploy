@@ -298,7 +298,7 @@ def compose_ref(stack, name):
     """How the repo's compose file refers to NAME, e.g. ${X:?missing...}."""
     path = REPO / "stacks" / stack / "docker-compose.yml"
     text = path.read_text() if path.exists() else ""
-    m = re.search(r"\$\{" + re.escape(name) + r"(?:[:?+-][^}]*)?\}", text)
+    m = re.search(r"\$\{" + re.escape(name) + r"(?:[:?+-][^}$]*)?\}", text)
     return m.group(0) if m else "${" + name + "}"
 
 
