@@ -259,8 +259,9 @@ been copied out of the old ones: the deploy overwrites them.
    writes nothing unless every value is found (each is reported as found,
    missing, empty, placeholder, inconsistent or unsupported; the Kimai DB
    password and Fastmail login must agree across their two sources), and
-   never replaces an existing file: an existing target is checked and left
-   alone. Exit 0: all targets exist or were written; 1: something missing or
+   never replaces an existing file: an existing target is checked (format,
+   mode, and that it holds the same value the deployed files still hold, so
+   a file left by an earlier rehearsal is caught) and left alone. Exit 0: all targets exist or were written; 1: something missing or
    not written; 2: usage error. If you cannot write `/opt/pihole`, fix that
    directory's group permissions first (see the README).
 4. **Review the drift**: `./deploy --diff`. The compose files should show

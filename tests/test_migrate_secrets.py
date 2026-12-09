@@ -399,16 +399,36 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertNoSecrets(out)
 
     def test_existing_target_is_left_alone(self):
-        build_tree(self.root)
+        build_tree(self.root, fake=dict(FAKE, YOUR_PIHOLE_PASSWORD="keptSEKRIT"))
         existing = self.root / "opt/pihole/.env"
-        existing.write_text("PIHOLE_PASSWORD='kept'\n")
+        existing.write_text("PIHOLE_PASSWORD: 'keptSEKRIT'  # by hand\n")
         existing.chmod(0o600)
         rc, out = run_tool(self.root)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(existing.read_text(), "PIHOLE_PASSWORD='kept'\n")
+        self.assertEqual(existing.read_text(), "PIHOLE_PASSWORD: 'keptSEKRIT'  # by hand\n")
         self.assertIn("checked, left alone", out)
         self.assertTrue((self.root / "opt/mediaserver/.env").exists())
         self.assertNoSecrets(out)
+
+    def test_existing_target_with_another_value_is_a_problem(self):
+        # Left by an earlier rehearsal: well formed, but not the live value.
+        build_tree(self.root)
+        env = self.root / "opt/mediaserver/.env"
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 0, out)
+        text = env.read_text()
+        env.write_text(text.replace("SEKRIT04", "SEKRIT98"))
+        key = self.root / "opt/mediaserver/authelia/secrets/storage_encryption_key"
+        key.write_text("otherSEKRIT99key")
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("KIMAI_DB_PASSWORD differs from the live value", out)
+        self.assertIn("KIMAI_DB_PASSWORD_URL differs from the live value", out)
+        self.assertIn("storage_encryption_key\n  exists, but it differs from the live value",
+                      out)
+        self.assertNotIn("OPENVPN_PASSWORD differs", out)
+        self.assertNoSecrets(out)
+        self.assertNotIn("SEKRIT98", out)
 
     def test_rerun_checks_what_it_wrote(self):
         build_tree(self.root)
@@ -454,12 +474,15 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
             self.assertIn("PIHOLE_PASSWORD uses $ interpolation", out)
 
     def test_existing_env_reads_like_compose(self):
-        build_tree(self.root)
-        env = self.root / "opt/pihole/.env"
         for text, problem in [("PIHOLE_PASSWORD: 'a$b'\n", None),
                               ('PIHOLE_PASSWORD="a\\$b $$c"\n', None),
                               ("PIHOLE_PASSWORD='x'\nnot an assignment\n",
                                "a line is neither a comment nor an assignment")]:
+            # The deployed file holds the same value as the .env.
+            value = migrate.dotenv_values(text)["PIHOLE_PASSWORD"]
+            shutil.rmtree(self.root / "opt", ignore_errors=True)
+            build_tree(self.root, fake=dict(FAKE, YOUR_PIHOLE_PASSWORD=value))
+            env = self.root / "opt/pihole/.env"
             env.write_text(text)
             env.chmod(0o600)
             rc, out = run_tool(self.root, "--dry-run")
