@@ -58,8 +58,12 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
   mount must use the same syntax.
 - **Never give a media-stack container `restart: unless-stopped` or
   `always`**: dockerd would start it at boot whether or not the pool is
-  mounted. Use `restart: on-failure`; `mediaserver.service` is the only
-  thing that starts the stack.
+  mounted. Use `restart: on-failure`; `mediaserver.service` is meant to be
+  the only thing that starts the stack. It is not quite: after a hard power
+  loss dockerd counts the containers as failed and `on-failure` restarts
+  them at boot, before the pool is up (and mount-das restarts an existing
+  scrutiny container). The bind guard above is what actually protects the
+  pool, so never weaken it on the strength of the restart policy.
 - Never order `docker.service` after the DAS chain (`After=`/`Wants=` on
   mergerfs): it protects nothing, pihole must run with the DAS down, and
   combined with a docker call in mount-das it deadlocks boot. Keep
@@ -68,11 +72,25 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
 - Never drop `cache.files=partial` from mergerfs (Deluge uses mmap), and
   keep the `epmfs` create policy (hardlinks), `mspmfs` only while draining.
 - Never add `/etc/fstab` entries for `/mnt/0X`; never prefix mount-das's
-  mounts with `-` (a failed mount must fail the unit).
-- **Authelia is the only gate for Radarr, Sonarr, Prowlarr and Bazarr**
-  (their own logins are off). Never remove the Authelia includes from their
-  proxy confs or publish their ports. Do not put Jellyfin or FoundryVTT
-  behind Authelia (their clients cannot follow the redirect).
+  mounts with `-` (a failed mount must fail the unit). Keep its stop
+  sequence gated: a failed unmount must stop it before the relay opens, so
+  the DAS keeps power rather than being cut from under a live filesystem.
+- Keep the explicit start timeouts: `TimeoutStartSec=300` on mount-das (the
+  DAS spin-up budget) and `1800` on mediaserver (`docker compose pull`).
+  The 90 s default kills both mid-start.
+- Keep the root NVMe listed **before** the `DEFAULT` line in `smartd.conf`:
+  after it, the NVMe would inherit the DAS thermal-shutdown hook.
+- **Authelia is the only gate for Radarr, Sonarr, Prowlarr, Bazarr and the
+  IBP demo** (their own logins are off or absent). Never remove the
+  Authelia includes from their proxy confs or publish their ports. Edit the
+  \*arr apps' own settings only with the container stopped: they rewrite
+  their config on shutdown. Do not put Jellyfin or FoundryVTT behind
+  Authelia (their clients cannot follow the redirect).
+- Keep Authelia's `server.address` path prefix `/authelia`: SWAG's stock
+  `authelia-server.conf`/`authelia-location.conf` snippets require it.
+- Keep the Authelia forward auth on Memos' SignIn endpoints in
+  `notes.subdomain.conf`: Memos exempts admins from "disallow password
+  auth", so without it the admin password login stays open.
 - Never write a double brace in a comment in `authelia/configuration.yml`
   (the template filter parses comments). Never replace Authelia's
   `storage_encryption_key`.
