@@ -215,6 +215,11 @@ class MigrateSecretsTests(unittest.TestCase):
         self.assertEqual(self.rc, 0, self.output)
         self.assertNoSecrets(self.output)
 
+    def test_next_step_is_deploy_not_raw_compose(self):
+        # Raw compose errors would quote values deploy masks.
+        self.assertIn("./deploy", self.output)
+        self.assertNotIn("docker compose config", self.output)
+
     def test_fake_tree_really_holds_the_secrets(self):
         gluetun = self.old["mediaserver"]["gluetun"]
         self.assertEqual(gluetun["OPENVPN_PASSWORD"].replace("$$", "$"),
