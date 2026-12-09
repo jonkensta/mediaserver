@@ -30,9 +30,16 @@ sudo mkdir -p /opt/mediaserver/{radarr,sonarr,bazarr,prowlarr,deluge,heimdall,je
 sudo mkdir -p /opt/mediaserver/kimai/{data,plugins,mysql}
 sudo mkdir -p /opt/pihole/config
 
-# Set permissions
+# Set permissions. The stack directories belong to media; you write into
+# them through the group, because ./deploy runs as your own user (it
+# refuses root) and creates the .env files and stack files there.
 sudo chown -R media:media /opt/mediaserver
 sudo chown -R media:media /opt/pihole
+sudo chmod 0775 /opt/mediaserver /opt/pihole
+sudo usermod -aG media "$USER"   # then log out and back in
+# Authelia's directory: yours, group media (the container runs as media),
+# setgid so new files there stay group media.
+sudo install -d -o "$USER" -g media -m 2770 /opt/mediaserver/authelia
 ```
 
 Do not copy the compose files yet. They read their credentials from a `.env`
