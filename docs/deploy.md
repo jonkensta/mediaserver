@@ -256,7 +256,10 @@ been copied out of the old ones: the deploy overwrites them.
    writes `/opt/mediaserver/.env`, `/opt/pihole/.env` (0600) and
    `/opt/mediaserver/authelia/secrets/{jwt_secret,session_secret,storage_encryption_key}`
    (0640, the group of the authelia directory). It never prints a value,
-   writes nothing unless every value is found (each is reported as found,
+   writes nothing while a compose override (`docker-compose.override.yml`,
+   `compose.yaml`, ...) or a `COMPOSE_FILE` setting would make the units run
+   other files than the `docker-compose.yml` it reads (the live values may
+   be there), writes nothing unless every value is found (each is reported as found,
    missing, empty, placeholder, inconsistent or unsupported; the Kimai DB
    password and Fastmail login must agree across their two sources), and
    never replaces an existing file: an existing target is checked (format,

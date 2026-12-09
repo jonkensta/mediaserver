@@ -389,6 +389,28 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertEqual(list(secrets.iterdir()), [])
         self.assertFalse((self.root / "opt/mediaserver/.env").exists())
 
+    def test_compose_override_writes_nothing(self):
+        # The live kimai credentials may be in the override, which compose
+        # merges and this tool does not read.
+        build_tree(self.root)
+        override = self.root / "opt/mediaserver/docker-compose.override.yml"
+        override.write_text("services:\n  kimai-db:\n    environment:\n"
+                            "      - MYSQL_PASSWORD=newSEKRIT\n")
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{override}\n  compose reads it", out)
+        self.assertEqual(self.written(), [])
+        self.assertNoSecrets(out)
+
+    def test_compose_file_setting_writes_nothing(self):
+        build_tree(self.root)
+        env = self.root / "opt/pihole/.env"
+        env.write_text("COMPOSE_FILE=other.yml\n")
+        env.chmod(0o600)
+        rc, out = run_tool(self.root, "--dry-run")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("it sets COMPOSE_FILE", out)
+
     def test_url_safe_kimai_password_needs_no_url_variable(self):
         build_tree(self.root, fake=dict(FAKE, YOUR_KIMAI_DB_PASSWORD="dbpw-SEKRIT04"))
         rc, out = run_tool(self.root)
