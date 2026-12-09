@@ -1,0 +1,268 @@
+# Deploying: the repo is a mirror of the server
+
+This repo is a verbatim mirror of what is installed on the server
+(`jstarr-beelink`). `./deploy` installs it; `./deploy --diff` shows where the
+server differs. There are no hand edits on the server, so "diff repo vs
+server" is always meaningful.
+
+## Layout
+
+| Repo path | Installed at |
+|---|---|
+| `stacks/mediaserver/` | `/opt/mediaserver/` |
+| `stacks/pihole/` | `/opt/pihole/` |
+| `host/` | `/` (`host/etc/...` is `/etc/...`, `host/usr/local/bin/...` is `/usr/local/bin/...`) |
+| `containers/<name>/<path>` | `<path>` inside the running container `<name>` (`docker cp`) |
+
+Not deployed: `deploy` itself, `tools/` (one-time migration helpers),
+`docs/`, `tests/`, and every `*.example` file.
+
+**Rule: every tracked file under `stacks/`, `host/` and `containers/` is
+installed byte-for-byte at the same relative path, except `*.example`
+files, which are never deployed.** Consequences:
+
+- Change the server by changing the repo and deploying. If you had to fix
+  something on the server by hand, copy the fix back into the repo straight
+  away.
+- Files installed on the server name their host paths in comments
+  (`/etc/smartd.conf`, not `host/etc/smartd.conf`), because they are read
+  there.
+- Per-service state (`/opt/mediaserver/<service>/...` databases, configs the
+  apps write) is not in the repo; only files the repo tracks are touched.
+
+## Secrets never enter the repo
+
+This is a public repo. Secrets live only on the server:
+
+| Secret | Where |
+|---|---|
+| compose variables for the mediaserver stack | `/opt/mediaserver/.env` (mode 0600) |
+| compose variables for pihole | `/opt/pihole/.env` (mode 0600) |
+| Authelia JWT, session and storage keys | `/opt/mediaserver/authelia/secrets/` (0640, group media) |
+| Authelia SMTP password, OIDC keys | `/opt/mediaserver/authelia/smtp_password`, `oidc/` (0640, group media) |
+| Authelia users | `/opt/mediaserver/authelia/users_database.yml` |
+| Austin Calendar keys | `/opt/mediaserver/austin-calendar/.env` (0600) |
+| health collector settings | `/opt/mediaserver/health/.env` |
+| Healthchecks superuser password | `/opt/mediaserver/healthchecks/config/superuser_password` (0600) |
+| FoundryVTT credentials | `/opt/mediaserver/foundryvtt/secrets.json` |
+| Gluetun API key for `update-deluge-port` | `/etc/mediaserver/gluetun-api-key` (0600) |
+| Cloudflare token for `cf-dns` (optional) | `/etc/mediaserver/cloudflare-api-token` |
+| NUT upsd password | `/etc/nut/upsmon.conf` (not in the repo at all) |
+| Deluge daemon password | `/config/auth` inside the deluge container |
+
+The compose files contain no secrets: they use `${VAR:?missing from .env}`
+references that compose fills from the `.env` beside them, so a missing
+variable makes compose fail instead of passing an empty string.
+`stacks/*/.env.example` lists every variable, what uses it, and the quoting
+rules (single-quote values; a value containing `'` or ending in `\` goes in
+double quotes with `\\`, `\"` and `\$`). Two values have extra limits:
+
+- `GLUETUN_API_KEY` sits inside a JSON string, so it must not contain `"` or
+  `\`.
+- `KIMAI_DB_PASSWORD` is also pasted into Kimai's `DATABASE_URL`, which is
+  percent-decoded. Keep it URL-safe, or also set `KIMAI_DB_PASSWORD_URL` to
+  its percent-encoded form (`.env.example` shows how to append it from a
+  hidden prompt).
+
+`.gitignore` excludes `.env`, `stacks/mediaserver/authelia/users_database.yml`
+and `stacks/mediaserver/authelia/secrets/`. Never commit a real credential,
+token or email address: placeholders only.
+
+## Running deploy
+
+From the workstation (the default when the short hostname is not
+`$DEPLOY_HOST`):
+
+```bash
+./deploy --diff        # read-only: what differs on the server
+./deploy               # install, then run the follow-ups the changes need
+./deploy --no-actions  # install only; print the follow-up commands
+```
+
+The workstation side refuses a dirty tree (untracked files included), runs
+`git fetch origin` and refuses unless `HEAD` is `origin/main`, so push first.
+It then runs over `ssh -t`, in the server clone:
+`git pull --ff-only`, a check that the clone is now a clean checkout of
+exactly that commit, then `./deploy --local --expect-commit <sha>` with your
+flags.
+
+On the server itself (`--local`, or automatically when the short hostname
+is `$DEPLOY_HOST`) it refuses to run as root, refuses a dirty clone, and
+refuses a `HEAD` other than `--expect-commit`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DEPLOY_HOST` | `jstarr-beelink` | server to ssh to, and the hostname that means "local" |
+| `DEPLOY_CLONE` | `~/Source/mediaserver` | the repo clone on the server (`~` expands there) |
+| `DEPLOY_ROOT` | unset | same as `--root`: treat a directory as the server's `/`. Test suite only; requires `DEPLOY_TEST_SHIMS=1` |
+
+### --diff
+
+For every deployable file it prints `same`, `changed` (with a unified diff),
+`new`, `mode` (wrong owner or mode on a `host/` file) or `unknown` (the
+container is not running). It also prints:
+
+- `extra`: a `*.conf` in the proxy-confs directory or a file in
+  `/usr/local/bin` that the repo does not have (deploy owns both directories
+  and leaves extras alone);
+- `pending`: a file installed by an earlier run whose follow-ups did not
+  finish;
+- `shadow`: a file such as `compose.yaml` or `docker-compose.override.yml`
+  in a stack directory, or a `COMPOSE_FILE`/`COMPOSE_PROJECT_NAME`/
+  `COMPOSE_ENV_FILES` line in its `.env`, which would make the unit run a
+  different configuration from the one deploy validates.
+
+Exit 0 means in sync; 1 means any drift, extras, pending or shadows
+included.
+
+**Secrets are masked.** Every value from both `.env` files, from service
+`env_file`s, and from the Authelia secret files is replaced before anything
+is printed: in a compose diff it shows as the reference the repo uses (for
+example `${OPENVPN_PASSWORD:?missing from .env}`), so an old hand-edited
+compose file diffs cleanly against the repo. A diff that differs only in
+masked values says "(differs only in masked secret values)". If a stack's
+`.env` is missing, or a secret source cannot be read or parsed, the diff is
+withheld rather than printed unmasked. `--diff` may ask for the sudo password
+to read root-only files such as `/etc/nut/*.conf`.
+
+### What a deploy does
+
+1. Lists the drift as `--diff` does (without the diffs) and stops with
+   "Already in sync" if there is nothing to do. It refuses if a shadow
+   affects a compose file or Authelia config it would install.
+2. Checks it can write every target (preflight), then validates:
+   - each changed compose file with `docker compose config -q` against the
+     server's `.env` (shell variables the compose file names, and every
+     `COMPOSE_*` variable, are removed first, because a shell variable
+     overrides `.env`). A missing `.env` stops the run and points at
+     `tools/migrate-secrets`;
+   - a changed `configuration.yml` or mediaserver compose file with
+     `authelia validate-config`, run in a throwaway container from the
+     candidate compose file;
+   - then asks for the sudo password (`sudo -v`) once, before anything is
+     written.
+3. Installs the proxy confs first and tests them with `nginx -t` inside
+   swag. If that fails, it restores the old confs (moving new ones into the
+   backup run's `rejected/` directory) and aborts before installing anything
+   else. If swag is not running the proxy confs are not installed.
+4. Installs the other files:
+   - `stacks/` files are rewritten in place as your user, keeping owner,
+     group, mode and inode (a new file is 0644, new directories 0755). It
+     refuses to write through a symlink or into a file with other hard
+     links, and holds Ctrl-C/SIGHUP/SIGTERM until a file is whole.
+   - `host/` files go through `sudo install`: root:root, 0755 under
+     `/usr/local/bin`, 0644 elsewhere. `/etc/nut` files keep their existing
+     owner, group and mode (new ones: root, the group of `/etc/nut`, 0640).
+   - The old copy of every replaced file goes to
+     `/opt/<stack>/.deploy-backups/<YYYYmmddTHHMMSS>/` (directories 0700,
+     files 0600; host files under mediaserver's run, in `host/`). Only the
+     last 5 runs are kept.
+5. Runs the follow-ups for files whose content changed:
+
+| Changed | Follow-up |
+|---|---|
+| a systemd unit | `sudo systemctl daemon-reload` and a list of the units. Restarting them is a manual decision |
+| `smartd.conf`, `conf.d/smartd`, `das-thermal-shutdown` | `sudo systemctl try-restart smartd.service` (a stopped smartd stays stopped) |
+| `/etc/nut/*` | notice only; restart `nut.target` by hand |
+| a proxy conf | `docker exec swag nginx -s reload`, then a check that nginx started new workers |
+| `/opt/mediaserver/docker-compose.yml` | `sudo systemctl reload mediaserver.service` (guarded, below) |
+| `authelia/configuration.yml` | `docker restart authelia`, only once its container was created from the validated compose definition |
+| `scrutiny/config/collector.yaml` | `docker restart scrutiny` if it is running |
+| `/opt/pihole/docker-compose.yml` | `sudo systemctl reload docker-compose@pihole.service` if active |
+| `containers/deluge/...` | `docker cp` into the running container |
+| `/usr/local/bin/*` | nothing; scripts take effect on their next run |
+
+The mediaserver reload only runs while `mediaserver.service` is `active`,
+`/mnt/merged` is a mountpoint, `drain-branch.service` is not running and
+neither drain flag file exists (see [storage.md](storage.md#5-drain-branch-retiring-a-disk)).
+Otherwise the file stays installed, the reasons are listed, and the command
+to run later is printed. A new Authelia config is not even installed while
+the running authelia container predates the compose definition it needs and
+the reload is blocked.
+
+Anything not done (a blocked reload, a failed command, an install that
+stopped partway) is listed under "NOT DONE", makes the exit status 1, and is
+recorded in `/opt/mediaserver/.deploy-backups/pending-follow-ups`; the next
+`./deploy` redoes those follow-ups even though the files are in sync.
+
+### What deploy will never do
+
+Its single command runner refuses anything outside a small allow-list:
+
+- never starts, stops or restarts `mount-das`, `mergerfs` or `mediaserver`
+  (restarting `mount-das` power-cycles the DAS); `mediaserver.service` is
+  only ever reloaded;
+- never runs `docker compose up` or `down`, never restarts a container other
+  than authelia or scrutiny, and never restarts a stopped container (that
+  would start it outside `mediaserver.service`);
+- never wakes dockerd: no docker command runs while `docker.service` is
+  inactive;
+- never deletes anything on the server except backup runs beyond the last 5,
+  and never chowns or chmods an existing directory.
+
+## Fresh host
+
+See the [README](../README.md): create users and directories, write the two
+`.env` files from the examples, then `./deploy`.
+
+## One-time cutover from hand-edited files
+
+For a server that still runs the old hand-edited compose files and
+`configuration.yml`, with the credentials pasted in. The new compose files and
+`configuration.yml` must go out together, and only after the secrets have
+been copied out of the old ones: the deploy overwrites them.
+
+1. **Pull** the branch on the server: `cd ~/Source/mediaserver && git pull`.
+2. **Back up the old Authelia config** outside the repo and outside
+   `/opt/mediaserver` (it holds the storage encryption key, and a lost key
+   makes `db.sqlite3` unreadable). Delete that copy once Authelia is
+   confirmed working.
+3. **Extract the secrets** on the server, as your user (so `cf-dns`, run as
+   you, can read the 0600 `.env`):
+
+   ```bash
+   tools/migrate-secrets --dry-run
+   tools/migrate-secrets
+   ```
+
+   It reads `/opt/mediaserver/docker-compose.yml`,
+   `/opt/pihole/docker-compose.yml` and
+   `/opt/mediaserver/authelia/configuration.yml` (compose files through
+   `docker compose config --no-interpolate`, which needs no daemon), and
+   writes `/opt/mediaserver/.env`, `/opt/pihole/.env` (0600) and
+   `/opt/mediaserver/authelia/secrets/{jwt_secret,session_secret,storage_encryption_key}`
+   (0640, the group of the authelia directory). It never prints a value,
+   writes nothing unless every value is found (each is reported as found,
+   missing, empty, placeholder, inconsistent or unsupported; the Kimai DB
+   password and Fastmail login must agree across their two sources), and
+   never replaces an existing file: an existing target is checked and left
+   alone. Exit 0: all targets exist or were written; 1: something missing or
+   not written; 2: usage error. If you cannot write `/opt/pihole`, fix that
+   directory's group permissions first (see the README).
+4. **Review the drift**: `./deploy --diff`. The compose files should show
+   "(differs only in masked secret values)" or only intended changes. Every
+   `changed`, `new`, `extra` or `shadow` line must be either intended or
+   fixed in the repo before going on.
+5. **Deploy**: `./deploy`. Watch the Authelia validation, the mediaserver
+   reload and the authelia restart. If a guard blocks the reload, run the
+   printed commands once it clears (or run `./deploy` again).
+6. **Verify**: `docker logs authelia`, log in through a protected site, and
+   `./deploy --diff` exits 0.
+7. **Clean up**: delete the pre-cutover runs in
+   `/opt/mediaserver/.deploy-backups/` and `/opt/pihole/.deploy-backups/`
+   (they hold the old files with the secrets pasted in), and the
+   `configuration.yml` copy from step 2.
+
+`update-deluge-port` still reads the Gluetun key from
+`/etc/mediaserver/gluetun-api-key`, a second copy of `GLUETUN_API_KEY`; keep
+both in step if the key changes.
+
+## Tests
+
+`python -m pytest tests/` from the repo root. `tests/test_deploy.py` runs
+`deploy` against a throwaway git repo and a fake server root, with one shim
+standing in for sudo, systemctl, docker, mountpoint and ssh that logs every
+call; every logged call is also checked against the DAS-chain units.
+`tests/test_migrate_secrets.py` skips without the docker compose CLI (no
+daemon needed) and fails if commit `ed317cf`, the last one with the old
+placeholder files, is not in the clone.
