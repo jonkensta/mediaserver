@@ -514,6 +514,43 @@ def test_diff_masks_authelia_secret_files(synced):
     assert "<secret:/opt/mediaserver/authelia/secrets/jwt_secret>" in out
 
 
+def test_diff_hides_a_rotated_password(synced):
+    # The installed file still holds an old password that .env no longer has.
+    text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
+    ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")
+    synced.installed("/opt/pihole/docker-compose.yml").write_text(
+        text.replace(ref, "old-pw-SEKRIT90"))
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert MARK not in out
+    assert "-      - FTLCONF_webserver_api_password= <value not shown>" in out
+
+
+def test_diff_hides_escaped_and_unmigrated_authelia_secrets(synced):
+    p = synced.installed("/opt/mediaserver/authelia/configuration.yml")
+    # A YAML escape that decodes to the current key, a key whose secret file
+    # does not exist yet, a flow mapping, and a block scalar.
+    p.write_text(p.read_text()
+                 + 'storage_key_escaped: "\\x73toreSEKRIT14value"\n'
+                 + "storage: {encryption_key: 'unmigrated-SEKRIT91', local: {}}\n"
+                 + "private_key: |\n  -----BEGIN-SEKRIT92\n  body-SEKRIT92\n"
+                 + "after: plain\n")
+    synced.installed("/opt/mediaserver/authelia/secrets/session_secret").unlink()
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert MARK not in out
+    assert "+after: plain" not in out and "-after: plain" in out
+
+
+def test_mask_secret_lines_keeps_repo_lines_and_refs():
+    repo = "a:\n  - PASSWORD=${P}\n  user: x\n"
+    installed = ("a:\n  - \"PASSWORD=${P}\"\n  user: y\n  token: '<secret:/f>'\n"
+                 "  token2: '<secret:/f>' extra\n")
+    got = deploy.mask_secret_lines(installed, repo, {"<secret:/f>", "${P}"})
+    assert got == ("a:\n  - \"PASSWORD=${P}\"\n  user: <value not shown>\n"
+                   "  token: '<secret:/f>'\n  token2: <value not shown>\n")
+
+
 def test_diff_withheld_when_env_missing(synced):
     text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
     ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")

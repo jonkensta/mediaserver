@@ -267,6 +267,9 @@ class Redactor:
     def reason(self, stack):
         return self.withheld.get("*") or self.withheld.get(stack)
 
+    def refs(self):
+        return set(self.secrets.values())
+
     def __call__(self, text):
         spans = []
         for secret, ref in self.secrets.items():
@@ -292,6 +295,66 @@ class Redactor:
             group = [start, end, [ref]]
         out.append(text[pos:])
         return "".join(out)
+
+
+# A key whose value may be a credential: KEY=..., KEY: ... (compose env
+# items, YAML, flow mappings), quoted or not.
+SECRET_KEY = re.compile(
+    r"""(?i)(?:^|[\s{,"'-])["']?[\w.-]*(?:pass|secret|token|key|auth|credential|"""
+    r"""user|login|mail|private|dsn|database_url)[\w.-]*["']?\s*[:=]""")
+MASK = "<value not shown>"
+
+
+def _normal(line):
+    """line without indentation, a list dash, or outer quotes."""
+    s = line.strip()
+    if s.startswith("- "):
+        s = s[2:].strip()
+    if len(s) > 1 and s[0] == s[-1] and s[0] in "'\"":
+        s = s[1:-1]
+    return s
+
+
+def mask_secret_lines(installed, repo, refs):
+    """Hide values in installed text that no .env or secret file accounts for.
+
+    Value masking only catches secrets whose current value is known; an old
+    (rotated) password, a YAML-escaped spelling, or a key not yet moved into
+    a secret file would print. So every line of the installed file that sets
+    a credential-like key is shown only if it matches a line of the (public)
+    repo file, or if its value is nothing but masked references. Otherwise
+    the value after the key is replaced, and so is the body of a block
+    scalar (key: |) that follows it.
+    """
+    known = {_normal(line) for line in repo.splitlines()}
+    out, block = [], None
+    for line in installed.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        indent = len(body) - len(body.lstrip())
+        if block is not None:
+            if not body.strip() or indent > block:
+                out.append(" " * indent + MASK + line[len(body):] if body.strip()
+                           else line)
+                continue
+            block = None
+        m = SECRET_KEY.search(body)
+        if not m or _normal(body) in known:
+            out.append(line)
+            continue
+        value = body[m.end():]
+        rest = value
+        for ref in refs:
+            rest = rest.replace(ref, "")
+        if not rest.strip(" \t'\"") and value.strip():
+            out.append(line)
+            continue
+        if not value.strip():
+            out.append(line)  # a mapping key with its value on later lines
+            continue
+        if value.strip()[:1] in "|>":
+            block = indent
+        out.append(body[:m.end()] + " " + MASK + line[len(body):])
+    return "".join(out)
 
 
 def compose_ref(stack, name):
@@ -490,7 +553,8 @@ def print_diff(e, red):
     if why:
         say(f"  (diff withheld: {why})")
         return
-    old, new = red(decode(e.old)), red(decode(e.data))
+    new = red(decode(e.data))
+    old = mask_secret_lines(red(decode(e.old)), new, red.refs())
     if old == new:
         say("  (differs only in masked secret values)")
         return
