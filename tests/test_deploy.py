@@ -94,7 +94,12 @@ if name == "systemctl":
         st = p.read_text().strip() if p.exists() else "inactive"
         print(st)
         sys.exit(0 if st == "active" else 3)
-    sys.exit(0 if next_result("systemctl-results") == "ok" else 1)
+    ok = next_result("systemctl-results") == "ok"
+    if ok and words[:2] == ["reload", "mediaserver.service"]:
+        # compose up -d recreates containers whose definition changed.
+        p = state / "compose-hash"
+        (state / "container-hash").write_text(p.read_text() if p.exists() else "h1")
+    sys.exit(0 if ok else 1)
 
 if name == "mountpoint":
     p = state / "mountpoints"
@@ -105,7 +110,11 @@ if name == "docker":
     sub = args[0]
     if sub == "inspect":
         if (state / "running" / args[-1]).exists():
-            print("true")
+            if "config-hash" in " ".join(args):
+                p = state / "container-hash"
+                print(p.read_text().strip() if p.exists() else "h1")
+            else:
+                print("true")
             sys.exit(0)
         sys.stderr.write("Error: No such object\n")
         sys.exit(1)
@@ -131,6 +140,10 @@ if name == "docker":
         shutil.copyfile(args[1], dest)
         sys.exit(0)
     if sub == "compose":
+        if "--hash" in args:
+            p = state / "compose-hash"
+            print(args[-1], p.read_text().strip() if p.exists() else "h1")
+            sys.exit(0)
         if "config" in args:
             p = state / "compose-config-fail"
             if p.exists():
@@ -204,6 +217,8 @@ def classify(call):
         if args[0] == "restart":
             return "restart " + " ".join(args[1:])
         if args[0] == "compose":
+            if "--hash" in args:
+                return None
             if "config" in args:
                 return "check compose " + args[args.index("-p") + 1]
             if "run" in args:
@@ -734,7 +749,8 @@ def test_compose_validation_uses_server_env_and_project_dir(synced):
     synced.drift(COMPOSE)
     rc, out, calls = synced.run()
     assert rc == 0, out
-    (call,) = [c["argv"] for c in calls if c["argv"][:2] == ["docker", "compose"]]
+    (call,) = [c["argv"] for c in calls if c["argv"][:2] == ["docker", "compose"]
+               and "config" in c["argv"]]
     assert call[call.index("-f") + 1] == str(
         synced.repo / "stacks/mediaserver/docker-compose.yml")
     assert call[call.index("--project-directory") + 1] == str(
@@ -831,7 +847,7 @@ def test_invalid_authelia_config_stops_before_installing(synced):
     ("/opt/mediaserver/authelia/configuration.yml",
      ["check authelia", "restart authelia"]),
     ("/opt/mediaserver/scrutiny/config/collector.yaml", ["restart scrutiny"]),
-    (COMPOSE, ["check compose mediaserver",
+    (COMPOSE, ["check compose mediaserver", "check authelia",
                "sudo systemctl reload mediaserver.service"]),
     ("/opt/pihole/docker-compose.yml",
      ["check compose pihole",
@@ -960,6 +976,60 @@ def test_mediaserver_reload_guards(synced, block):
     # The new file stays installed.
     assert synced.installed(COMPOSE).read_bytes() == synced.repo_bytes(
         "stacks/mediaserver/docker-compose.yml")
+
+
+def test_compose_change_alone_runs_authelia_validation(synced):
+    # A typo in an AUTHELIA_*_FILE path passes compose config; only Authelia
+    # itself notices it.
+    synced.drift(COMPOSE)
+    (synced.state / "authelia-validate-fail").write_text("error: no such file")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "configuration.yml is not valid" in out
+    assert synced.effects(calls) == ["check compose mediaserver", "check authelia"]
+    assert synced.installed(COMPOSE).read_bytes().endswith(b"# drift\n")
+
+
+def test_stale_authelia_is_recreated_by_a_reload_not_restarted(synced):
+    # The compose file was installed by an earlier run, but authelia still
+    # runs the old definition: restarting it would keep the old environment.
+    (synced.state / "container-hash").write_text("old")
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == [
+        "check authelia", "sudo systemctl reload mediaserver.service",
+        "restart authelia"]
+
+
+def test_stale_authelia_left_alone_when_reload_is_blocked(synced):
+    (synced.state / "container-hash").write_text("old")
+    (synced.state / "units/drain-branch.service").write_text("active\n")
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "drain-branch.service is active" in out
+    assert "authelia was NOT restarted" in out
+    assert "restart authelia" not in synced.effects(calls)
+    assert "docker restart authelia" in out
+
+
+def test_authelia_not_restarted_when_compose_install_did_not_happen(
+        world, monkeypatch):
+    # As after an install that stopped before the compose file: the new YAML
+    # is in place, the compose file is not, and authelia runs the old one.
+    monkeypatch.setenv("PATH", world.env["PATH"])
+    monkeypatch.setenv("SHIM_STATE", str(world.state))
+    monkeypatch.setenv("SHIM_LOG", str(world.log))
+    world.installed(COMPOSE).parent.mkdir(parents=True, exist_ok=True)
+    world.installed(COMPOSE).write_text("services: {}\n")
+    (world.state / "container-hash").write_text("old")
+    d = deploy.Deploy(deploy.Host(world.root), [], deploy.Redactor(), True)
+    deploy._running.clear()
+    d.apply_authelia(None)
+    assert any("authelia was NOT restarted" in p for p in d.pending)
+    calls = [json.loads(line) for line in world.log.read_text().splitlines()]
+    assert world.effects(calls) == []
 
 
 def test_mediaserver_reload_then_authelia_restart(synced):

@@ -62,6 +62,8 @@ SMARTD_FILES = {"/etc/smartd.conf", "/etc/conf.d/smartd",
                 "/usr/local/bin/das-thermal-shutdown"}
 NUT_DIR = "/etc/nut"
 AUTHELIA_CONFIG = "/opt/mediaserver/authelia/configuration.yml"
+MEDIA_COMPOSE = "/opt/mediaserver/docker-compose.yml"
+CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
 SCRUTINY_CONFIG = "/opt/mediaserver/scrutiny/config/collector.yaml"
 # Secrets the old hand-edited files may hold that are not in a .env file.
 SECRET_FILES = ["/opt/mediaserver/authelia/smtp_password",
@@ -773,7 +775,9 @@ def validate(host, entries, red):
             say(f"validating {compose} (docker compose config)")
             run_validation(compose_cmd(host, stack, "config", "-q"), stack,
                            red, f"the new {compose} is not valid")
-    if AUTHELIA_CONFIG in changed:
+    # The compose file gives Authelia its secrets (the *_FILE variables), so a
+    # compose change is validated by Authelia too, even with the YAML as is.
+    if AUTHELIA_CONFIG in changed or MEDIA_COMPOSE in changed:
         say(f"validating {AUTHELIA_CONFIG} (authelia validate-config)")
         cand = REPO / "stacks/mediaserver/authelia/configuration.yml"
         name = f"deploy-authelia-validate-{os.getpid()}"
@@ -937,16 +941,10 @@ class Deploy:
                      "proxy confs changed")
 
         reloaded = None
-        if "/opt/mediaserver/docker-compose.yml" in changed:
+        if MEDIA_COMPOSE in changed:
             reloaded = self.reload_mediaserver()
         if AUTHELIA_CONFIG in changed:
-            if reloaded is False:
-                self.pending.append(
-                    "authelia was not restarted either: the new "
-                    "configuration.yml needs the new compose environment. "
-                    "After the reload, run: docker restart authelia")
-            else:
-                self.restart_container("authelia", "configuration.yml changed")
+            self.apply_authelia(reloaded)
         if SCRUTINY_CONFIG in changed:
             self.restart_container("scrutiny", "collector.yaml changed")
         if "/opt/pihole/docker-compose.yml" in changed:
@@ -989,6 +987,43 @@ class Deploy:
             return False
         return self.act(argv, "mediaserver compose file changed")
 
+    def apply_authelia(self, reloaded):
+        """Restart authelia for a new configuration.yml, but only once its
+        container runs the compose definition the YAML was validated with:
+        `docker restart` keeps the old environment, and the new YAML may
+        need the new *_FILE secrets (a compose file installed earlier but
+        never applied, or an install that stopped before the compose file)."""
+        later = ("After mediaserver.service is reloaded with the repo's "
+                 "compose file, run: docker restart authelia")
+        if reloaded is False:
+            self.pending.append("authelia was not restarted either: the new "
+                                "configuration.yml needs the new compose "
+                                "environment. " + later)
+            return
+        if self.actions and not container_running("authelia"):
+            say("note: authelia is not running; it reads the new config "
+                "when mediaserver.service starts it")
+            return
+        if not authelia_current(self.host):
+            if reloaded is None and installed_matches_repo(self.host,
+                                                           MEDIA_COMPOSE):
+                say("authelia's container predates the installed compose "
+                    "file; reloading mediaserver.service to recreate it")
+                reloaded = self.reload_mediaserver()
+                if reloaded is None:  # --no-actions
+                    self.skipped.append("docker restart authelia   # after "
+                                        "the reload; configuration.yml changed")
+                    return
+                _running.clear()
+            if not reloaded or not authelia_current(self.host):
+                self.pending.append(
+                    "authelia was NOT restarted: its container was not created "
+                    "from the compose file the new configuration.yml was "
+                    "validated with, so a restart could leave it without its "
+                    "secrets and take forward auth down. " + later)
+                return
+        self.restart_container("authelia", "configuration.yml changed")
+
     def restart_container(self, name, why):
         if self.actions and not container_running(name):
             say(f"note: {name} is not running; it reads the new config "
@@ -1022,6 +1057,28 @@ class Deploy:
                 say(f"  * {p}")
         else:
             say("\nDone.")
+
+
+def installed_matches_repo(host, target):
+    try:
+        return host.path(target).read_bytes() == \
+            (REPO / "stacks/mediaserver/docker-compose.yml").read_bytes()
+    except OSError:
+        return False
+
+
+def authelia_current(host):
+    """Whether the authelia container was created from the repo's compose
+    definition: compose's own config hash (what `compose up` compares to
+    decide on recreating) against the label on the container."""
+    proc = run(compose_cmd(host, "mediaserver", "config", "--hash", "authelia"),
+               capture="stdout", env=compose_env("mediaserver"))
+    want = proc.stdout.split() if proc.returncode == 0 else []
+    have = run(["docker", "inspect", "-f",
+                '{{index .Config.Labels "' + CONFIG_HASH_LABEL + '"}}',
+                "authelia"], capture="stdout")
+    return len(want) == 2 and have.returncode == 0 and \
+        have.stdout.strip() == want[1]
 
 
 def unit_state(unit):
