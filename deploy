@@ -25,7 +25,9 @@ Safety rules (see CLAUDE.md):
   and no existing directory is chowned or chmodded.
 - stacks/ files are written as the invoking user; a replaced file keeps its
   owner, group and mode. host/ files are installed with sudo, root:root,
-  0755 under /usr/local/bin and 0644 elsewhere. The old copy of every
+  0755 under /usr/local/bin and 0644 elsewhere, and a wrong owner or mode
+  counts as drift; /etc/nut files keep the owner, group and mode they have
+  (new ones: root, the group of /etc/nut, 0640). The old copy of every
   replaced file goes into /opt/<stack>/.deploy-backups/<run>/ (0700).
 - mount-das, mergerfs and mediaserver are never started, stopped or
   restarted: the command runner refuses it. mediaserver.service is only
@@ -41,8 +43,10 @@ also needs DEPLOY_TEST_SHIMS=1, which says those commands are test shims.
 
 import argparse
 import difflib
+import grp
 import os
 from pathlib import Path
+import pwd
 import re
 import shlex
 import shutil
@@ -63,6 +67,10 @@ UNIT_DIR = "/etc/systemd/system"
 SMARTD_FILES = {"/etc/smartd.conf", "/etc/conf.d/smartd",
                 "/usr/local/bin/das-thermal-shutdown"}
 NUT_DIR = "/etc/nut"
+# Owner of host/ files. The test suite's shims cannot chown, so there the
+# files it installs belong to the user running it.
+HOST_OWNER = (os.getuid(), os.getgid()) \
+    if os.environ.get("DEPLOY_TEST_SHIMS") == "1" else (0, 0)
 AUTHELIA_CONFIG = "/opt/mediaserver/authelia/configuration.yml"
 MEDIA_COMPOSE = "/opt/mediaserver/docker-compose.yml"
 PIHOLE_COMPOSE = "/opt/pihole/docker-compose.yml"
@@ -499,9 +507,11 @@ class Entry:
         self.scope = stack if kind == "stack" else None
         self.container = container
         self.mode = mode            # required mode for host files
+        self.owner = HOST_OWNER     # required (uid, gid) for host files
         self.data = (REPO / rel).read_bytes()
         self.old = None             # installed bytes, None if absent
         self.old_mode = None
+        self.old_owner = None
         self.status = None          # same/changed/new/mode/unknown
 
     @property
@@ -588,6 +598,20 @@ def not_running_why(name):
         else f"{name} is not running"
 
 
+def host_meta(host, target):
+    """(mode, (uid, gid)) of an installed host file, via sudo if needed."""
+    p = host.path(target)
+    try:
+        st = p.stat()
+        return st.st_mode & 0o7777, (st.st_uid, st.st_gid)
+    except PermissionError:
+        proc = run(["sudo", "stat", "-c", "%a %u %g", p], capture="stdout")
+        if proc.returncode:
+            raise Fail(f"cannot stat {target}") from None
+        mode, uid, gid = proc.stdout.split()
+        return int(mode, 8), (int(uid), int(gid))
+
+
 def compare(host, entries):
     for e in entries:
         if e.kind == "container":
@@ -600,12 +624,20 @@ def compare(host, entries):
         else:
             e.old = read_installed(host, e.target)
         if e.old is not None and e.kind == "host":
-            e.old_mode = host.path(e.target).stat().st_mode & 0o7777
+            e.old_mode, e.old_owner = host_meta(host, e.target)
+        if e.kind == "host" and e.target.startswith(NUT_DIR + "/"):
+            # NUT's daemons read these as group nut: keep what is there.
+            if e.old is not None:
+                e.mode, e.owner = e.old_mode, e.old_owner
+            else:
+                e.mode = 0o640
+                e.owner = (HOST_OWNER[0], host.path(NUT_DIR).stat().st_gid)
         if e.old is None:
             e.status = "new"
         elif e.old != e.data:
             e.status = "changed"
-        elif e.kind == "host" and e.old_mode != e.mode:
+        elif e.kind == "host" and (e.old_mode, e.old_owner) != \
+                (e.mode, e.owner):
             e.status = "mode"
         else:
             e.status = "same"
@@ -675,7 +707,11 @@ def print_diff(e, red):
 
 def describe(e):
     if e.status == "mode":
-        return f"mode     {e.shown} (is {e.old_mode:04o}, want {e.mode:04o})"
+        if e.old_owner == e.owner:
+            return (f"mode     {e.shown} (is {e.old_mode:04o}, "
+                    f"want {e.mode:04o})")
+        return (f"mode     {e.shown} (is {owner_name(e.old_owner)} "
+                f"{e.old_mode:04o}, want {owner_name(e.owner)} {e.mode:04o})")
     if e.status == "unknown":
         return f"unknown  {e.shown} ({not_running_why(e.container)})"
     return f"{e.status:<8} {e.shown}"
@@ -898,9 +934,22 @@ def restore_stack_file(host, e):
         os.close(fd)
 
 
+def owner_name(owner):
+    uid, gid = owner
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        user = str(uid)
+    try:
+        group = grp.getgrgid(gid).gr_name
+    except KeyError:
+        group = str(gid)
+    return f"{user}:{group}"
+
+
 def install_host_file(host, e):
     p = host.path(e.target)
-    argv = ["sudo", "install", "-o", "root", "-g", "root",
+    argv = ["sudo", "install", "-o", str(e.owner[0]), "-g", str(e.owner[1]),
             "-m", f"{e.mode:04o}"]
     if not p.parent.exists():
         argv.append("-D")

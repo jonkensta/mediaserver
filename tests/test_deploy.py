@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import textwrap
 import types
 
@@ -428,12 +429,13 @@ def test_first_install_puts_every_file_in_place(world):
     for name in ["users_database.yml", "users_database.yml.example"]:
         assert not (world.root / "opt/mediaserver/authelia" / name).exists()
     assert not (world.root / "opt/mediaserver/.env.example").exists()
-    # host files: 0755 in /usr/local/bin, 0644 elsewhere
+    # host files: 0755 in /usr/local/bin, 0640 in /etc/nut, 0644 elsewhere
     for p in (world.root / "usr/local/bin").iterdir():
         assert stat.S_IMODE(p.stat().st_mode) == 0o755, p
     for p in (world.root / "etc").rglob("*"):
         if p.is_file():
-            assert stat.S_IMODE(p.stat().st_mode) == 0o644, p
+            want = 0o640 if p.parent.name == "nut" else 0o644
+            assert stat.S_IMODE(p.stat().st_mode) == want, p
     # the deluge scripts went into the container
     assert (world.state / "containers/deluge" / DELUGE.lstrip("/")
             ).read_bytes() == world.repo_bytes("containers/deluge" + DELUGE)
@@ -718,6 +720,45 @@ def test_mode_drift_is_fixed_without_actions(synced):
     assert synced.effects(calls) == ["install usr/local/bin/das-thermal-shutdown"]
     assert stat.S_IMODE(synced.installed(
         "/usr/local/bin/das-thermal-shutdown").stat().st_mode) == 0o755
+
+
+def test_nut_files_keep_their_mode_and_group(synced):
+    p = synced.installed("/etc/nut/ups.conf")
+    p.chmod(0o600)
+    synced.drift("/etc/nut/ups.conf")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    (install,) = [c["argv"] for c in calls if c["argv"][:2] == ["sudo", "install"]]
+    st = (synced.root / "etc/nut").stat()
+    assert install[2:8] == ["-o", str(p.stat().st_uid), "-g", str(st.st_gid),
+                            "-m", "0600"]
+    rc, out, _ = synced.run("--diff")
+    assert rc == 0, out
+
+
+def test_host_files_install_as_root(world):
+    env = dict(world.env)
+    del env["DEPLOY_TEST_SHIMS"]
+    del env["DEPLOY_ROOT"]
+    env["DEPLOY_HOST"] = "elsewhere"
+    proc = subprocess.run(
+        [sys.executable, "-c", "import runpy, sys; m = runpy.run_path(sys.argv[1]);"
+         " print(m['HOST_OWNER'])", str(DEPLOY)],
+        env=env, capture_output=True, text=True)
+    assert proc.stdout.strip() == "(0, 0)", proc.stderr
+
+
+def test_owner_drift_is_drift(synced, monkeypatch):
+    # The shims cannot chown, so check compare() itself with root wanted.
+    monkeypatch.setattr(deploy, "HOST_OWNER", (0, 0))
+    entries = [e for e in deploy.discover() if e.target == "/usr/local/bin/relay"]
+    deploy.compare(deploy.Host(synced.root), entries)
+    (e,) = entries
+    if os.getuid() == 0:
+        pytest.skip("running as root: the fixture files are root's")
+    assert e.status == "mode"
+    assert deploy.describe(e).endswith("0755, want root:root 0755)")
 
 
 def test_unwritable_stack_target_fails_before_writing(synced):
