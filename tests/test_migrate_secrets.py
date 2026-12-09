@@ -161,9 +161,10 @@ def build_tree(root, fake=FAKE, edit=None):
         Path(root, rel).write_text("")
 
 
-def run_tool(root, *args):
+def run_tool(root, *args, umask=None):
     proc = subprocess.run([sys.executable, str(TOOL), "--root", str(root), *args],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True,
+                          preexec_fn=None if umask is None else lambda: os.umask(umask))
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -334,6 +335,15 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertIn("not shown", out)
         self.assertNotIn("SEKRIT77", out)
         self.assertNoSecrets(out)
+
+    def test_secrets_dir_is_group_traversable_under_strict_umask(self):
+        build_tree(self.root)
+        rc, out = run_tool(self.root, umask=0o077)
+        self.assertEqual(rc, 0, out)
+        secrets = self.root / "opt/mediaserver/authelia/secrets"
+        self.assertEqual(stat.S_IMODE(secrets.stat().st_mode), 0o750)
+        for path in secrets.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
 
     def test_existing_target_is_left_alone(self):
         build_tree(self.root)
