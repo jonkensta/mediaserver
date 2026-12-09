@@ -91,7 +91,7 @@ From the workstation (the default when the short hostname is not
 `$DEPLOY_HOST`):
 
 ```bash
-./deploy --diff        # read-only: what differs on the server
+./deploy --diff        # what differs on the server (changes no installed file)
 ./deploy               # install, then run the follow-ups the changes need
 ./deploy --no-actions  # install only; print the follow-up commands
 ```
@@ -109,9 +109,18 @@ It then runs over `ssh -t`, in the server clone:
 exactly that commit, then `./deploy --local --expect-commit <sha>` with your
 flags.
 
+Every run from the workstation, `--diff` included, so fast-forwards the
+server clone first: `--diff` changes no installed file, but it does update
+the clone.
+
 On the server itself (`--local`, or automatically when the short hostname
 is `$DEPLOY_HOST`) it refuses to run as root, refuses a dirty clone, and
-refuses a `HEAD` other than `--expect-commit`.
+refuses a `HEAD` other than `--expect-commit`. It deploys whatever the clone
+has checked out, so update the clone first (`git pull --ff-only origin
+main`, on `main`). On a server whose short hostname is not `$DEPLOY_HOST`
+(a replacement machine), pass `--local` there, or set `DEPLOY_HOST` on
+the workstation: otherwise a bare `./deploy` on the server tries to ssh
+to the old name.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -136,7 +145,9 @@ container is not running). It also prints:
   different configuration from the one deploy validates.
 
 Exit 0 means in sync; 1 means any drift, extras, pending or shadows
-included.
+included. `unknown` does not count: a stopped deluge leaves its scripts
+unchecked and the exit status 0. `--diff` compares files only: it does not
+check that the running containers use them, or that the services work.
 
 **Secrets are masked, as far as deploy can recognise them.** Every value
 from both `.env` files, from service `env_file`s, and from the Authelia
@@ -163,8 +174,11 @@ record it, paste it into a review or a chat, or pipe it to a file.
 1. Lists the drift as `--diff` does (without the diffs) and stops with
    "Already in sync" if there is nothing to do. It refuses if a shadow
    affects a compose file or Authelia config it would install.
-2. Checks it can write every target (preflight; proxy confs only while
-   swag runs, since they wait for it anyway), then validates:
+2. Checks that you can write every `stacks/` target and the backup
+   directories (preflight; proxy confs only while swag runs, since they
+   wait for it anyway). `host/` files are not checked: `sudo install` can
+   still fail later, which stops the install there (see "NOT DONE" below).
+   Then it validates:
    - each changed compose file with `docker compose config -q` against the
      server's `.env` (shell variables the compose file names, and every
      `COMPOSE_*` variable, are removed first, because a shell variable
@@ -173,8 +187,10 @@ record it, paste it into a review or a chat, or pipe it to a file.
    - a changed `configuration.yml` or mediaserver compose file with
      `authelia validate-config`, run in a throwaway container from the
      candidate compose file;
-   - then asks for the sudo password (`sudo -v`) once, before anything is
-     written.
+   - then asks for the sudo password (`sudo -v`) before anything is
+     written. It may already have asked while comparing root-only files
+     (`/etc/nut/*.conf`), and the mediaserver reload asks again (`sudo -v`)
+     right before its guard checks if the cached credential has expired.
 3. Installs the proxy confs first and tests them with `nginx -t` inside
    swag. If that fails, or cannot run (dockerd stopped meanwhile), it
    restores the old confs (moving new ones into the
@@ -193,10 +209,11 @@ record it, paste it into a review or a chat, or pipe it to a file.
      secrets, and Authelia refuses a secret set both inline and from a
      file. If the install stops after one of them and before the other, the
      one already written is put back.
-   - The old copy of every replaced file goes to
+   - The old copy of every file whose content it replaces goes to
      `/opt/<stack>/.deploy-backups/<YYYYmmddTHHMMSS>/` (directories 0700,
      files 0600; host files under mediaserver's run, in `host/`). Only the
-     last 5 runs are kept.
+     last 5 runs are kept. An owner/mode fix on a `host/` file and a script
+     copied into a container leave no backup.
 5. Runs the follow-ups for files whose content changed:
 
 | Changed | Follow-up |
@@ -205,10 +222,10 @@ record it, paste it into a review or a chat, or pipe it to a file.
 | `smartd.conf`, `conf.d/smartd`, `das-thermal-shutdown` | `sudo systemctl try-restart smartd.service` (a stopped smartd stays stopped) |
 | `/etc/nut/*` | notice only; restart `nut.target` by hand |
 | a proxy conf | `docker exec swag nginx -s reload`, then a check that nginx started new workers |
-| `/opt/mediaserver/docker-compose.yml` | `sudo systemctl reload mediaserver.service` (guarded, below) |
+| `/opt/mediaserver/docker-compose.yml` | `sudo systemctl reload mediaserver.service` (guarded, below): `docker compose up -d --remove-orphans`, which recreates changed containers and **removes** containers the compose file no longer has |
 | `authelia/configuration.yml` | `docker restart authelia`, only once its container was created from the validated compose definition |
 | `scrutiny/config/collector.yaml` | `docker restart scrutiny` if it is running |
-| `/opt/pihole/docker-compose.yml` | `sudo systemctl reload docker-compose@pihole.service` if active |
+| `/opt/pihole/docker-compose.yml` | `sudo systemctl reload docker-compose@pihole.service` if active: `docker compose pull` (a newer `:latest` image comes with it) then `up -d --remove-orphans` |
 | `containers/deluge/...` | `docker cp` into the running container |
 | `/usr/local/bin/*` | nothing; scripts take effect on their next run |
 
@@ -236,10 +253,13 @@ Its single command runner refuses anything outside a small allow-list:
 - never runs `docker compose up` or `down`, never restarts a container other
   than authelia or scrutiny, and never restarts a stopped container (that
   would start it outside `mediaserver.service`);
-- never wakes dockerd: no docker command runs while `docker.service` is
-  inactive;
-- never deletes anything on the server except backup runs beyond the last 5,
-  and never chowns or chmods an existing directory.
+- never wakes dockerd: no docker command that talks to the daemon runs
+  while `docker.service` is inactive (`docker compose config` only reads
+  files, so validation still runs);
+- never deletes a file on the server except backup runs beyond the last 5,
+  and never chowns or chmods an existing directory. The reloads it triggers
+  are another matter: `--remove-orphans` removes any container (and its
+  writable layer) that the new compose file no longer defines.
 
 ## Fresh host
 
