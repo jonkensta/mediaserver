@@ -333,6 +333,9 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         rc, out = run_tool(self.root)
         self.assertEqual(rc, 1, out)
         self.assertIn("not shown", out)
+        self.assertRegex(out, r"problem at line \d+")
+        # No suggested command that would print compose's message after all.
+        self.assertNotIn("docker compose -f", out)
         self.assertNotIn("SEKRIT77", out)
         self.assertNoSecrets(out)
 
