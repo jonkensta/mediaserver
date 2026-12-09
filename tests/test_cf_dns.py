@@ -48,6 +48,16 @@ class DotenvValueTests(unittest.TestCase):
         self.assertEqual(self.value("CLOUDFLARE_API_TOKEN='old'\nCLOUDFLARE_API_TOKEN='new'\n"),
                          "new")
 
+    def test_interpolated_values_are_refused(self):
+        for raw in ["${CF_DNS_TOKEN}", "$CF_DNS_TOKEN", '"x${Y}"', '"x$Y"', "a$$$B"]:
+            with self.assertRaises(cf_dns.Interpolated, msg=raw):
+                self.value(f"CF_DNS_TOKEN='t'\nCLOUDFLARE_API_TOKEN={raw}\n")
+
+    def test_literal_dollars_are_kept(self):
+        for raw, want in [("'${X}'", "${X}"), ('"a\\$X"', "a$X"), ('"a$$X"', "a$X"),
+                          ("a$5", "a$5"), ("a$$X", "a$X")]:  # as compose 5.8 reads them
+            self.assertEqual(self.value(f"CLOUDFLARE_API_TOKEN={raw}\n"), want, raw)
+
     def test_missing_variable_is_none(self):
         self.assertIsNone(self.value("OTHER='x'\n"))
 

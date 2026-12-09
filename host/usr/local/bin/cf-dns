@@ -69,11 +69,23 @@ def single_quoted(raw):
     return None
 
 
+class Interpolated(ValueError):
+    """The value uses $VAR / ${VAR}, which compose expands and we do not."""
+
+
+def no_interpolation(text):
+    """Raise Interpolated if compose would expand a $ in text."""
+    if re.search(r"(?<!\$)(?:\$\$)*\$(?:\{|[A-Za-z_])", text):
+        raise Interpolated("uses $ interpolation")
+
+
 def dotenv_value(path, name):
     """Return NAME's value from a docker compose .env file, or None.
 
     Follows compose's quoting: 'single' is literal, "double" takes backslash
-    escapes, and an unquoted value ends at " #".
+    escapes, and an unquoted value ends at " #". Raises Interpolated for an
+    unquoted or double-quoted value that compose would expand ($VAR, ${VAR}),
+    rather than return text that differs from what compose resolves.
     """
     with open(path) as f:
         lines = f.read().splitlines()
@@ -98,10 +110,14 @@ def dotenv_value(path, name):
                     c = {"n": "\n", "t": "\t", "r": "\r"}.get(val[i], val[i])
                 elif c == "$" and val[i + 1:i + 2] == "$":
                     i += 1
+                else:
+                    no_interpolation(val[i:i + 2])
                 out.append(c)
                 i += 1
             return None
-        return re.split(r"\s#", val, maxsplit=1)[0].strip()
+        val = re.split(r"\s#", val, maxsplit=1)[0].strip()
+        no_interpolation(val)
+        return val.replace("$$", "$")
     return None
 
 
@@ -121,6 +137,9 @@ def get_token():
         tok = dotenv_value(ENV_FILE, "CLOUDFLARE_API_TOKEN")
         if tok:
             return tok
+    except Interpolated:
+        sys.exit(f"cf-dns: CLOUDFLARE_API_TOKEN in {ENV_FILE} uses $ interpolation, which "
+                 "only compose resolves; single-quote the literal token there")
     except OSError:
         pass
     sys.exit(f"cf-dns: no API token in $CLOUDFLARE_API_TOKEN, {TOKEN_FILE}, or {ENV_FILE}")
