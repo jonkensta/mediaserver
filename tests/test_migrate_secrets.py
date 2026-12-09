@@ -425,6 +425,34 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertFalse((self.root / "opt/pihole/.env").exists())
         self.assertNoSecrets(out)
 
+    def test_existing_env_that_interpolates_is_a_problem(self):
+        # compose resolves an unset ${VAR} to nothing, and rejects the stack.
+        build_tree(self.root)
+        env = self.root / "opt/pihole/.env"
+        for text in ['PIHOLE_PASSWORD="${PIHOLE_PASSWORD_BACKUP}"\n',
+                     "PIHOLE_PASSWORD=$OLD\n", "PIHOLE_PASSWORD: x$OLD\n"]:
+            env.write_text(text)
+            env.chmod(0o600)
+            rc, out = run_tool(self.root, "--dry-run")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("PIHOLE_PASSWORD uses $ interpolation", out)
+
+    def test_existing_env_reads_like_compose(self):
+        build_tree(self.root)
+        env = self.root / "opt/pihole/.env"
+        for text, problem in [("PIHOLE_PASSWORD: 'a$b'\n", None),
+                              ('PIHOLE_PASSWORD="a\\$b $$c"\n', None),
+                              ("PIHOLE_PASSWORD='x'\nnot an assignment\n",
+                               "a line is neither a comment nor an assignment")]:
+            env.write_text(text)
+            env.chmod(0o600)
+            rc, out = run_tool(self.root, "--dry-run")
+            if problem:
+                self.assertEqual(rc, 1, out)
+                self.assertIn(problem, out)
+            else:
+                self.assertEqual(rc, 0, out)
+
 
 @unittest.skipUnless(compose_works(), "docker compose is not available")
 class LoadAutheliaTests(unittest.TestCase):
