@@ -1,10 +1,16 @@
 # Authelia configuration. Deployed to /opt/mediaserver/authelia/configuration.yml.
 #
-# Placeholders to replace on deploy (generate each with
-# `docker run --rm authelia/authelia:4.39 authelia crypto rand --length 64`):
-#   YOUR_AUTHELIA_JWT_SECRET
-#   YOUR_AUTHELIA_SESSION_SECRET
-#   YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY
+# Holds no secrets, so it deploys unchanged. The compose file points
+# Authelia's *_FILE environment variables at /config/secrets/ (mode 0640,
+# group media, never in git):
+#   jwt_secret              - identity_validation.reset_password.jwt_secret
+#   session_secret          - session.secret
+#   storage_encryption_key  - storage.encryption_key (losing it makes
+#                             db.sqlite3 unreadable)
+# Generate a new one with
+# `docker run --rm authelia/authelia:4.39 authelia crypto rand --length 64`.
+# The SMTP login (notifier.smtp.username) comes from
+# AUTHELIA_NOTIFIER_SMTP_USERNAME, set from FASTMAIL_LOGIN in .env.
 #
 # The '/authelia' path prefix on server.address is required by SWAG's stock
 # authelia-server.conf / authelia-location.conf snippets (they proxy the portal
@@ -15,10 +21,6 @@ server:
 
 log:
   level: 'info'
-
-identity_validation:
-  reset_password:
-    jwt_secret: 'YOUR_AUTHELIA_JWT_SECRET'
 
 totp:
   issuer: 'jstarr.me'
@@ -87,7 +89,6 @@ identity_providers:
         token_endpoint_auth_method: 'client_secret_basic'
 
 session:
-  secret: 'YOUR_AUTHELIA_SESSION_SECRET'
   cookies:
     - domain: 'jstarr.me'
       # Portal lives under the /authelia subfolder (see server.address above).
@@ -100,7 +101,6 @@ regulation:
   ban_time: '10 minutes'
 
 storage:
-  encryption_key: 'YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY'
   local:
     path: '/config/db.sqlite3'
 
@@ -108,8 +108,8 @@ storage:
 # written to /config/notification.txt — read them with
 # `docker exec authelia cat /config/notification.txt`.
 notifier:
-  # Fastmail SMTP; the app password comes from AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE.
+  # Fastmail SMTP; the app password comes from AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE
+  # and the username from AUTHELIA_NOTIFIER_SMTP_USERNAME.
   smtp:
     address: 'submissions://smtp.fastmail.com:465'
-    username: 'YOUR_FASTMAIL_LOGIN'
     sender: 'Authelia <authelia@jstarr.me>'

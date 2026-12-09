@@ -1,4 +1,6 @@
-# Authelia user database. Deployed to /opt/mediaserver/authelia/users_database.yml.
+# Template for /opt/mediaserver/authelia/users_database.yml. Not deployed:
+# the real file is host state (Authelia rewrites it, e.g. on a password
+# reset), so create it once from this template and edit it in place.
 #
 # Generate the password hash interactively (never on the command line):
 #   docker run --rm -it authelia/authelia:4.39 authelia crypto hash generate argon2

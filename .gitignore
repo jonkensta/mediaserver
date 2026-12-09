@@ -3,3 +3,5 @@ __pycache__/
 
 # Real secrets live only on the host; the *.example files are the templates.
 .env
+stacks/mediaserver/authelia/users_database.yml
+stacks/mediaserver/authelia/secrets/

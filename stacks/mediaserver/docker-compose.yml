@@ -275,7 +275,11 @@ services:
     environment:
       - TZ=America/Chicago
       - AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE=/config/smtp_password
+      - AUTHELIA_NOTIFIER_SMTP_USERNAME=${FASTMAIL_LOGIN:?missing from .env}
       - AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE=/config/oidc/hmac_secret
+      - AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/config/secrets/jwt_secret
+      - AUTHELIA_SESSION_SECRET_FILE=/config/secrets/session_secret
+      - AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/config/secrets/storage_encryption_key
       # Enables the 'secret' template lines in configuration.yml.
       - X_AUTHELIA_CONFIG_FILTERS=template
     volumes:

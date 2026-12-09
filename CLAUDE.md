@@ -260,11 +260,19 @@ is the SWAG sample with `upstream_port` changed to 8001 — the
 Single container (`authelia`), file backend, SQLite storage — no database or
 Redis. Config lives in `stacks/mediaserver/authelia/` (deployed to `/opt/mediaserver/authelia/`):
 
-- `configuration.yml` — placeholders `YOUR_AUTHELIA_JWT_SECRET`,
-  `YOUR_AUTHELIA_SESSION_SECRET`, `YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY`.
-  Generate each with
-  `docker run --rm authelia/authelia:4.39 authelia crypto rand --length 64`.
-- `users_database.yml` — placeholders `YOUR_USERNAME`, `YOUR_DISPLAY_NAME`,
+- `configuration.yml` — no secrets; deploys as is. The JWT, session and
+  storage-encryption secrets are files in `/opt/mediaserver/authelia/secrets/`
+  (`jwt_secret`, `session_secret`, `storage_encryption_key`; mode 0640, group
+  media), read through `AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE`,
+  `AUTHELIA_SESSION_SECRET_FILE` and `AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE`.
+  Generate a new one with
+  `docker run --rm authelia/authelia:4.39 authelia crypto rand --length 64`
+  (never replace `storage_encryption_key`: it encrypts `db.sqlite3`). The SMTP
+  username comes from `FASTMAIL_LOGIN` in `.env`
+  (`AUTHELIA_NOTIFIER_SMTP_USERNAME`).
+- `users_database.yml.example` — template for the host-only
+  `users_database.yml` (Authelia rewrites it, so it is never deployed).
+  Placeholders `YOUR_USERNAME`, `YOUR_DISPLAY_NAME`,
   `YOUR_EMAIL`, `YOUR_ARGON2ID_PASSWORD_HASH`. Generate the hash interactively:
   `docker run --rm -it authelia/authelia:4.39 authelia crypto hash generate argon2`.
 
@@ -300,17 +308,16 @@ Key invariants:
   `jwks_rsa.key`, and `<client>_client_secret.digest`. The config pulls them
   in with Authelia's template filter (`X_AUTHELIA_CONFIG_FILTERS=template`).
   That filter parses the **whole file, comments included**, so a stray
-  double brace in a comment breaks startup. Validate before restarting:
-  `docker run --rm -u 1012:1012 -v /opt/mediaserver/authelia:/config -e
-  AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE=/config/smtp_password -e
-  AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE=/config/oidc/hmac_secret
-  -e X_AUTHELIA_CONFIG_FILTERS=template authelia/authelia:4.39 authelia
+  double brace in a comment breaks startup. Validate before restarting (uses
+  the service's own environment and `.env`):
+  `cd /opt/mediaserver && docker compose run --rm --no-deps authelia authelia
   validate-config --config /config/configuration.yml`.
 - Do **not** protect jellyfin or foundryvtt: their native mobile/TV/player
   clients cannot follow a forward-auth redirect and would break. They keep
   their own login.
-- First deploy: `mkdir -p /opt/mediaserver/authelia`, copy both YAML files with
-  placeholders replaced, `chown -R media:media /opt/mediaserver/authelia`
+- First deploy: `mkdir -p /opt/mediaserver/authelia/secrets`, copy
+  `configuration.yml`, create `users_database.yml` from the example and the
+  three secret files, `chown -R media:media /opt/mediaserver/authelia`
   (the container runs as `1012:1012`), then `docker compose up -d authelia`
   and check `docker logs authelia` — Authelia refuses to start on any config
   error, so a typo fails loudly, not silently.
