@@ -389,6 +389,41 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         self.assertNoSecrets(out)
 
 
+@unittest.skipUnless(compose_works(), "docker compose is not available")
+class LoadAutheliaTests(unittest.TestCase):
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "configuration.yml")
+            path.write_text(text)
+            return migrate.load_authelia(path)
+
+    def test_any_valid_layout_reads(self):
+        found = self.load(
+            "---\n"
+            "storage: {encryption_key: 'k1SEKRIT', local: {path: '/config/db.sqlite3'}}\n"
+            '"session":\n'
+            "  'secret': \"s\\x41\\u0042\"\n"
+            "identity_validation:\n"
+            "  reset_password: &rp\n"
+            "    jwt_secret: >-\n"
+            "      folded\n"
+            "      value\n"
+            "key: {{ secret \"/config/x\" | msquote }}\n"
+            "list:\n  - a: 1\n")
+        self.assertEqual(found[("storage", "encryption_key")], "k1SEKRIT")
+        self.assertEqual(found[("session", "secret")], "sAB")
+        self.assertEqual(found[("identity_validation", "reset_password", "jwt_secret")],
+                         "folded value")
+        self.assertIsInstance(found[("key",)], migrate.Unsupported)
+        self.assertIsInstance(found[("list", "[]", "a")], migrate.Unsupported)
+
+    def test_parse_errors_do_not_echo_values(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self.load("a: 1\nsession:\n  secret: 'SEKRIT55\n")
+        self.assertNotIn("SEKRIT55", str(cm.exception))
+        self.assertIn("not shown", str(cm.exception))
+
+
 class GluetunApiKeyTests(unittest.TestCase):
     def test_spacing_and_order_do_not_matter(self):
         for value in ['{"auth":"apikey","apikey":"k1"}', '{ "apikey": "k1", "auth": "apikey" }',
