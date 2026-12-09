@@ -1,3 +1,6 @@
+# Secrets are ${VAR:?...} references, read from /opt/pihole/.env (mode 0600, never
+# in git; see .env.example). A missing variable stops compose with an error.
+
 services:
   pihole:
     image: pihole/pihole:latest
@@ -12,7 +15,7 @@ services:
       # Pi-hole v6 replaced WEBPASSWORD with FTLCONF_webserver_api_password.
       # On v6 the old variable is ignored and the admin password is randomised
       # into the container log on first start.
-      - FTLCONF_webserver_api_password=YOUR_PIHOLE_PASSWORD
+      - FTLCONF_webserver_api_password=${PIHOLE_PASSWORD:?missing from .env}
     volumes:
       - ./config:/etc/pihole
     cap_add:

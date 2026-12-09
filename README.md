@@ -128,17 +128,20 @@ sudo nano /opt/mediaserver/foundryvtt/secrets.json
 
 ### Credentials
 
-Before deploying, update all placeholder credentials in `stacks/mediaserver/docker-compose.yml` and `stacks/pihole/docker-compose.yml`:
-- PiHole admin password (`FTLCONF_webserver_api_password` — v6 renamed this from `WEBPASSWORD`)
+The compose files hold no credentials: they read `${VAR}` from a `.env`
+beside them on the host (`/opt/mediaserver/.env`, `/opt/pihole/.env`, mode
+0600). Copy `stacks/mediaserver/.env.example` and `stacks/pihole/.env.example`
+there and fill them in (or run `tools/migrate-secrets` once to pull the values
+out of hand-edited compose files). They cover:
+- PiHole admin password (`PIHOLE_PASSWORD`, set as `FTLCONF_webserver_api_password`)
 - VPN credentials (`OPENVPN_USER`, `OPENVPN_PASSWORD`)
-- Gluetun control-server API key (`HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`) — the
+- Gluetun control-server API key (`GLUETUN_API_KEY`) — the
   same key must go in `/etc/mediaserver/gluetun-api-key` for `update-deluge-port`
 - Cloudflare API token (`CLOUDFLARE_API_TOKEN`) — a *scoped* token with
   Zone.DNS:Edit + Zone.Zone:Read on the zone, not a Global API key
-- Email addresses
+- Kimai database/admin credentials and email addresses
 
-These are placeholders in a public repo. Keep it that way: the deployed copy
-under `/opt` is what holds real values.
+Never commit a real `.env` (`.gitignore` excludes them); this is a public repo.
 
 ### SWAG Reverse Proxy
 

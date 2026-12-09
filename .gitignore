@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+
+# Real secrets live only on the host; the *.example files are the templates.
+.env

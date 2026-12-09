@@ -227,11 +227,11 @@ files of identical size will silently overwrite each other.
 
 ### Docker Compose Structure
 
-The `docker-compose.yml` contains placeholders that must be replaced before deployment:
-- `WEBPASSWORD`: PiHole admin password
-- `OPENVPN_USER` / `OPENVPN_PASSWORD`: VPN credentials
-- `API_KEY`: Cloudflare API key
-- Email addresses
+The compose files contain no secrets. They use `${VAR:?...}` references that
+compose fills from a `.env` beside them on the host (`/opt/mediaserver/.env`,
+`/opt/pihole/.env`, mode 0600, never in git). `stacks/*/.env.example` lists
+every variable and the quoting rules. A missing variable makes compose fail
+instead of passing an empty string.
 
 ### SWAG Reverse Proxy Setup
 
@@ -247,10 +247,10 @@ cp <service>.subdomain.conf.sample <service>.subdomain.conf
 
 Time tracking (`kimai` + `kimai-db` services). `kimai-db` lives on the
 compose-managed `kimai` network, which is `internal: true` — only the kimai app
-can reach it and it has no route out. Placeholders to replace on deploy:
-`YOUR_KIMAI_DB_PASSWORD` (appears twice: MYSQL_PASSWORD and DATABASE_URL),
-`YOUR_KIMAI_DB_ROOT_PASSWORD`, `YOUR_KIMAI_ADMIN_EMAIL`,
-`YOUR_KIMAI_ADMIN_PASSWORD` (ADMINMAIL/ADMINPASS create the superadmin on
+can reach it and it has no route out. `.env` variables:
+`KIMAI_DB_PASSWORD` (used twice: MYSQL_PASSWORD and inside DATABASE_URL, so
+keep it URL-safe), `KIMAI_DB_ROOT_PASSWORD`, `KIMAI_ADMIN_EMAIL`,
+`KIMAI_ADMIN_PASSWORD` (ADMINMAIL/ADMINPASS create the superadmin on
 first start only). The proxy conf in `stacks/mediaserver/swag/nginx/proxy-confs/kimai.subdomain.conf`
 is the SWAG sample with `upstream_port` changed to 8001 — the
 `kimai/kimai2:apache` image listens on 8001, not 80.
@@ -349,8 +349,8 @@ its ping URL from `~/.config/ibp-backup/ping-url`).
   client cannot impersonate a user through it.
 - Mail goes through Fastmail with Authelia's app password: the compose file
   mounts `/opt/mediaserver/authelia/smtp_password` read-only and the
-  container reads it via `FILE__EMAIL_HOST_PASSWORD`. Placeholders:
-  `YOUR_AUTHELIA_EMAIL`, `YOUR_FASTMAIL_LOGIN`.
+  container reads it via `FILE__EMAIL_HOST_PASSWORD`. `.env` variables:
+  `HEALTHCHECKS_SUPERUSER_EMAIL`, `FASTMAIL_LOGIN`.
 - The superuser password lives in
   `/opt/mediaserver/healthchecks/config/superuser_password` (mode 0600, no
   trailing newline: the image pastes it into a Python string literal, so a

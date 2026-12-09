@@ -1,3 +1,6 @@
+# Secrets are ${VAR:?...} references, read from /opt/mediaserver/.env (mode 0600, never
+# in git; see .env.example). A missing variable stops compose with an error.
+
 secrets:
   foundry_config_json:
     file: ./foundryvtt/secrets.json
@@ -121,11 +124,11 @@ services:
       - TZ=America/Chicago
       - VPN_SERVICE_PROVIDER=private internet access
       - VPN_TYPE=openvpn
-      - OPENVPN_USER=YOUR_VPN_USERNAME
-      - OPENVPN_PASSWORD=YOUR_VPN_PASSWORD
+      - OPENVPN_USER=${OPENVPN_USER:?missing from .env}
+      - OPENVPN_PASSWORD=${OPENVPN_PASSWORD:?missing from .env}
       - PORT_FORWARD_ONLY=true
       - VPN_PORT_FORWARDING=on
-      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"YOUR_GLUETUN_API_KEY"}
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${GLUETUN_API_KEY:?missing from .env}"}
     volumes:
       - ./gluetun:/gluetun
     devices:
@@ -225,8 +228,8 @@ services:
       - TZ=America/Chicago
       - MYSQL_DATABASE=kimai
       - MYSQL_USER=kimai
-      - MYSQL_PASSWORD=YOUR_KIMAI_DB_PASSWORD
-      - MYSQL_ROOT_PASSWORD=YOUR_KIMAI_DB_ROOT_PASSWORD
+      - MYSQL_PASSWORD=${KIMAI_DB_PASSWORD:?missing from .env}
+      - MYSQL_ROOT_PASSWORD=${KIMAI_DB_ROOT_PASSWORD:?missing from .env}
     command: --default-storage-engine innodb
     volumes:
       - ./kimai/mysql:/var/lib/mysql
@@ -250,12 +253,12 @@ services:
         restart: true
     environment:
       - TZ=America/Chicago
-      - ADMINMAIL=YOUR_KIMAI_ADMIN_EMAIL
-      - ADMINPASS=YOUR_KIMAI_ADMIN_PASSWORD
+      - ADMINMAIL=${KIMAI_ADMIN_EMAIL:?missing from .env}
+      - ADMINPASS=${KIMAI_ADMIN_PASSWORD:?missing from .env}
       # Docker bridge ranges, so X-Forwarded-Proto from SWAG is trusted and
       # generated URLs are https.
       - TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1,::1
-      - "DATABASE_URL=mysql://kimai:YOUR_KIMAI_DB_PASSWORD@kimai-db/kimai?charset=utf8mb4&serverVersion=8.3.0"
+      - "DATABASE_URL=mysql://kimai:${KIMAI_DB_PASSWORD:?missing from .env}@kimai-db/kimai?charset=utf8mb4&serverVersion=8.3.0"
     volumes:
       - ./kimai/data:/opt/kimai/var/data
       - ./kimai/plugins:/opt/kimai/var/plugins
@@ -329,7 +332,7 @@ services:
       - SITE_ROOT=https://healthchecks.jstarr.me
       - SITE_NAME=Healthchecks
       - DEBUG=False
-      - SUPERUSER_EMAIL=YOUR_AUTHELIA_EMAIL
+      - SUPERUSER_EMAIL=${HEALTHCHECKS_SUPERUSER_EMAIL:?missing from .env}
       - FILE__SUPERUSER_PASSWORD=/config/superuser_password
       # SWAG's authelia-location.conf sets Remote-Email, so the Authelia login
       # is the Healthchecks login (accounts are matched by email).
@@ -339,7 +342,7 @@ services:
       - EMAIL_PORT=465
       - EMAIL_USE_TLS=False
       - EMAIL_USE_SSL=True
-      - EMAIL_HOST_USER=YOUR_FASTMAIL_LOGIN
+      - EMAIL_HOST_USER=${FASTMAIL_LOGIN:?missing from .env}
       - FILE__EMAIL_HOST_PASSWORD=/run/secrets/smtp_password
     volumes:
       - ./healthchecks/config:/config
@@ -364,7 +367,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      - CLOUDFLARE_API_TOKEN=YOUR_CLOUDFLARE_API_TOKEN
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:?missing from .env}
       - DOMAINS=jstarr.me
       - PROXIED=false
       # Without this it probes for IPv6 on every run and logs errors on an
