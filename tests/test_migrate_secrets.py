@@ -1,0 +1,366 @@
+"""tools/migrate-secrets against a fake copy of the hand-edited host files.
+
+The fake "deployed" tree is the last pre-.env versions of the compose files
+and Authelia configuration with fake secrets pasted in, the way the owner
+would have pasted real ones. After migration, `docker compose config` of the
+new compose files with the generated .env must give every service the same
+environment the old hand-edited files did.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[1]
+TOOL = REPO / "tools/migrate-secrets"
+# The last commit whose compose/Authelia files still held YOUR_* placeholders.
+BASE = "ed317cf863a25a82230c6a55ea08b6b0ec19b621"
+OLD_FILES = {
+    "opt/mediaserver/docker-compose.yml": "docker-compose.mediaserver.yml",
+    "opt/pihole/docker-compose.yml": "docker-compose.pihole.yml",
+    "opt/mediaserver/authelia/configuration.yml": "authelia/configuration.yml",
+}
+NEW_COMPOSE = {
+    "mediaserver": REPO / "stacks/mediaserver/docker-compose.yml",
+    "pihole": REPO / "stacks/pihole/docker-compose.yml",
+}
+# Every fake secret carries "SEKRIT", so a partial leak is caught too.
+MARK = "SEKRIT"
+FAKE = {
+    "YOUR_VPN_USERNAME": "p1234SEKRIT01",  # plain, pasted unquoted
+    "YOUR_VPN_PASSWORD": "pa$s w0rd #1 = 'sq' \"dq\" \\ SEKRIT02",
+    "YOUR_GLUETUN_API_KEY": "k$ey \"json\" #SEKRIT03=",
+    "YOUR_KIMAI_DB_PASSWORD": "db$pw#SEKRIT04 x",
+    "YOUR_KIMAI_DB_ROOT_PASSWORD": "root ${HOME} $$ SEKRIT05",
+    "YOUR_KIMAI_ADMIN_EMAIL": "admin+SEKRIT06@example.com",
+    "YOUR_KIMAI_ADMIN_PASSWORD": "it's: a #SEKRIT07 'test'",
+    "YOUR_AUTHELIA_EMAIL": "me.SEKRIT08@example.com",
+    "YOUR_FASTMAIL_LOGIN": "o'brien.SEKRIT09@example.com",
+    "YOUR_CLOUDFLARE_API_TOKEN": "cf'tok$en SEKRIT10 #=",
+    "YOUR_PIHOLE_PASSWORD": "pi $hole 'x' \"y\" #SEKRIT11 = \\n",
+    "YOUR_AUTHELIA_JWT_SECRET": "jwt'$ #SEKRIT12 = \"x\"",
+    "YOUR_AUTHELIA_SESSION_SECRET": "sess \\ \"SEKRIT13\" $x #y",
+    "YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY": "aB3SEKRIT14storagekeyZZ",
+}
+# How each Authelia placeholder is written into configuration.yml.
+AUTHELIA_STYLE = {
+    "YOUR_AUTHELIA_JWT_SECRET": "single",
+    "YOUR_AUTHELIA_SESSION_SECRET": "double",
+    "YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY": "plain",
+    "YOUR_FASTMAIL_LOGIN": "single",
+}
+AUTHELIA_FILE_VARS = {
+    "AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE": "/config/secrets/jwt_secret",
+    "AUTHELIA_SESSION_SECRET_FILE": "/config/secrets/session_secret",
+    "AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE": "/config/secrets/storage_encryption_key",
+}
+SAFE = re.compile(r"[A-Za-z0-9]+")
+
+
+def load_script(path, name):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+migrate = load_script(TOOL, "migrate_secrets")
+cf_dns = load_script(REPO / "host/usr/local/bin/cf-dns", "cf_dns_for_migrate")
+
+
+def compose_works():
+    if not shutil.which("docker"):
+        return False
+    proc = subprocess.run(["docker", "compose", "version"], capture_output=True)
+    return proc.returncode == 0
+
+
+def old_text(path):
+    proc = subprocess.run(["git", "-C", str(REPO), "show", f"{BASE}:{path}"],
+                          capture_output=True, text=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def paste_compose(text, fake):
+    """Paste fake values into compose list items, quoting them like a careful
+    human would: plain when safe, else a YAML double-quoted item with $ as $$."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        m = re.match(r"^(\s*- )(.*?)(\r?\n?)$", line)
+        if not m or "YOUR_" not in line:
+            out.append(line)
+            continue
+        item = m[2]
+        if item.startswith('"'):
+            item = json.loads(item)
+        names = re.findall(r"YOUR_[A-Z0-9_]+", item)
+        if all(SAFE.fullmatch(fake[n]) for n in names):
+            for n in names:
+                item = item.replace(n, fake[n])
+            out.append(m[1] + item + m[3])
+            continue
+        for n in names:
+            item = item.replace(n, fake[n])
+        out.append(m[1] + json.dumps(item.replace("$", "$$")) + m[3])
+    return "".join(out)
+
+
+def paste_authelia(text, fake):
+    for name, style in AUTHELIA_STYLE.items():
+        value = fake[name]
+        if style == "single":
+            quoted = "'" + value.replace("'", "''") + "'"
+        elif style == "double":
+            quoted = json.dumps(value)
+        else:
+            quoted = value
+        assert text.count(f"'{name}'") == 1, name
+        text = text.replace(f"'{name}'", quoted)
+    return text
+
+
+def compose_env(compose_file, project_dir, env_file=None):
+    """{service: environment} as docker compose resolves it ($ shown as $$)."""
+    cmd = ["docker", "compose", "-f", str(compose_file), "--project-directory", str(project_dir)]
+    if env_file:
+        cmd += ["--env-file", str(env_file)]
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent"}
+    proc = subprocess.run(cmd + ["config", "--format", "json"], capture_output=True, text=True,
+                          env=env)
+    if proc.returncode != 0:
+        raise AssertionError(f"docker compose config failed: {proc.stderr}")
+    services = json.loads(proc.stdout)["services"]
+    return {name: svc.get("environment") or {} for name, svc in services.items()}
+
+
+def build_tree(root, fake=FAKE, edit=None):
+    """Write the fake deployed files under root. edit(rel, text) -> text."""
+    for rel, old in OLD_FILES.items():
+        text = old_text(old)
+        text = paste_authelia(text, fake) if rel.endswith("configuration.yml") \
+            else paste_compose(text, fake)
+        if edit:
+            text = edit(rel, text)
+        path = Path(root, rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    # env_file entries that compose insists on when it resolves them.
+    for rel in ("opt/mediaserver/health/.env", "opt/mediaserver/austin-calendar/.env"):
+        Path(root, rel).parent.mkdir(parents=True, exist_ok=True)
+        Path(root, rel).write_text("")
+
+
+def run_tool(root, *args):
+    proc = subprocess.run([sys.executable, str(TOOL), "--root", str(root), *args],
+                          capture_output=True, text=True)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+@unittest.skipUnless(compose_works(), "docker compose is not available")
+@unittest.skipUnless(old_text(OLD_FILES["opt/mediaserver/docker-compose.yml"]),
+                     f"commit {BASE} is not in this clone")
+class MigrateSecretsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        build_tree(cls.root)
+        cls.old = {
+            "mediaserver": compose_env(cls.root / "opt/mediaserver/docker-compose.yml",
+                                       cls.root / "opt/mediaserver"),
+            "pihole": compose_env(cls.root / "opt/pihole/docker-compose.yml",
+                                  cls.root / "opt/pihole"),
+        }
+        cls.rc, cls.output = run_tool(cls.root)
+        cls.new = {}
+        if cls.rc == 0:
+            for stack in ("mediaserver", "pihole"):
+                project = cls.root / "opt" / stack
+                cls.new[stack] = compose_env(NEW_COMPOSE[stack], project, project / ".env")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def assertNoSecrets(self, output):
+        for value in FAKE.values():
+            self.assertNotIn(value, output)
+        self.assertNotIn(MARK, output)
+
+    def test_tool_succeeds_without_printing_secrets(self):
+        self.assertEqual(self.rc, 0, self.output)
+        self.assertNoSecrets(self.output)
+
+    def test_fake_tree_really_holds_the_secrets(self):
+        gluetun = self.old["mediaserver"]["gluetun"]
+        self.assertEqual(gluetun["OPENVPN_PASSWORD"].replace("$$", "$"),
+                         FAKE["YOUR_VPN_PASSWORD"])
+        self.assertEqual(self.old["pihole"]["pihole"]["FTLCONF_webserver_api_password"]
+                         .replace("$$", "$"), FAKE["YOUR_PIHOLE_PASSWORD"])
+
+    def test_every_service_gets_the_same_environment(self):
+        self.assertEqual(self.rc, 0, self.output)
+        for stack in ("mediaserver", "pihole"):
+            old, new = self.old[stack], self.new[stack]
+            self.assertEqual(set(old), set(new), stack)
+            for service in old:
+                got = dict(new[service])
+                if service == "authelia":
+                    for key, value in AUTHELIA_FILE_VARS.items():
+                        self.assertEqual(got.pop(key), value)
+                    self.assertEqual(got.pop("AUTHELIA_NOTIFIER_SMTP_USERNAME").replace("$$", "$"),
+                                     FAKE["YOUR_FASTMAIL_LOGIN"])
+                self.assertEqual(got, old[service], f"{stack}/{service}")
+
+    def test_authelia_secret_files(self):
+        self.assertEqual(self.rc, 0, self.output)
+        secrets = self.root / "opt/mediaserver/authelia/secrets"
+        for name, placeholder in (("jwt_secret", "YOUR_AUTHELIA_JWT_SECRET"),
+                                  ("session_secret", "YOUR_AUTHELIA_SESSION_SECRET"),
+                                  ("storage_encryption_key",
+                                   "YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY")):
+            path = secrets / name
+            self.assertEqual(path.read_text(), FAKE[placeholder])
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+
+    def test_env_files_are_private(self):
+        self.assertEqual(self.rc, 0, self.output)
+        for stack in ("mediaserver", "pihole"):
+            path = self.root / "opt" / stack / ".env"
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        leftovers = [p for p in self.root.rglob(".migrate-secrets.*")]
+        self.assertEqual(leftovers, [])
+
+    def test_cf_dns_reads_the_generated_token(self):
+        self.assertEqual(self.rc, 0, self.output)
+        self.assertEqual(cf_dns.dotenv_value(self.root / "opt/mediaserver/.env",
+                                             "CLOUDFLARE_API_TOKEN"),
+                         FAKE["YOUR_CLOUDFLARE_API_TOKEN"])
+
+    def test_new_authelia_config_holds_no_secrets(self):
+        config = REPO / "stacks/mediaserver/authelia/configuration.yml"
+        self.assertNotIn("YOUR_", config.read_text())
+        keys = migrate.load_authelia(config)
+        for sources in migrate.SECRET_TARGETS.values():
+            for src in sources:
+                self.assertNotIn(src.path, keys)
+        self.assertNotIn(("notifier", "smtp", "username"), keys)
+
+
+@unittest.skipUnless(compose_works(), "docker compose is not available")
+@unittest.skipUnless(old_text(OLD_FILES["opt/mediaserver/docker-compose.yml"]),
+                     f"commit {BASE} is not in this clone")
+class MigrateSecretsRefusalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def written(self):
+        targets = ["opt/mediaserver/.env", "opt/pihole/.env", "opt/mediaserver/authelia/secrets"]
+        return [t for t in targets if (self.root / t).exists()]
+
+    def assertNoSecrets(self, output):
+        self.assertNotIn(MARK, output)
+        for value in FAKE.values():
+            self.assertNotIn(value, output)
+
+    def test_dry_run_writes_nothing(self):
+        build_tree(self.root)
+        rc, out = run_tool(self.root, "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Dry run", out)
+        self.assertEqual(self.written(), [])
+        self.assertNoSecrets(out)
+
+    def test_missing_value_writes_nothing(self):
+        def drop_adminpass(rel, text):
+            return re.sub(r"(?m)^.*ADMINPASS=.*\n", "", text)
+        build_tree(self.root, edit=drop_adminpass)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"KIMAI_ADMIN_PASSWORD\s+missing")
+        self.assertEqual(self.written(), [])
+        self.assertNoSecrets(out)
+
+    def test_leftover_placeholder_is_reported(self):
+        fake = dict(FAKE, YOUR_PIHOLE_PASSWORD="YOUR_PIHOLE_PASSWORD")
+        build_tree(self.root, fake=fake)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"PIHOLE_PASSWORD\s+placeholder")
+        self.assertEqual(self.written(), [])
+
+    def test_disagreeing_kimai_passwords_are_reported(self):
+        def edit(rel, text):
+            # Only the DATABASE_URL line, not MYSQL_PASSWORD.
+            return "".join(line.replace("SEKRIT04", "SEKRIT99") if "DATABASE_URL" in line
+                           else line for line in text.splitlines(keepends=True))
+        build_tree(self.root, edit=edit)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"KIMAI_DB_PASSWORD\s+inconsistent")
+        self.assertNoSecrets(out)
+
+    def test_interpolated_value_is_refused(self):
+        def edit(rel, text):
+            return re.sub(r"(?m)^(\s*- )\S*CLOUDFLARE_API_TOKEN=.*$",
+                          r"\1CLOUDFLARE_API_TOKEN=${CF_TOKEN}", text)
+        build_tree(self.root, edit=edit)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"CLOUDFLARE_API_TOKEN\s+unsupported")
+
+    def test_compose_errors_are_not_echoed(self):
+        def edit(rel, text):
+            if not rel.endswith("pihole/docker-compose.yml"):
+                return text
+            # An unterminated quote: compose's YAML error quotes the line.
+            return text.replace("- TZ=America/Chicago", '- "TZ=SEKRIT77 oops')
+        build_tree(self.root, edit=edit)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("not shown", out)
+        self.assertNotIn("SEKRIT77", out)
+        self.assertNoSecrets(out)
+
+    def test_existing_target_is_left_alone(self):
+        build_tree(self.root)
+        existing = self.root / "opt/pihole/.env"
+        existing.write_text("PIHOLE_PASSWORD='kept'\n")
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(existing.read_text(), "PIHOLE_PASSWORD='kept'\n")
+        self.assertIn("left alone", out)
+        self.assertTrue((self.root / "opt/mediaserver/.env").exists())
+        self.assertNoSecrets(out)
+
+
+class DotenvQuoteTests(unittest.TestCase):
+    @unittest.skipUnless(compose_works(), "docker compose is not available")
+    def test_compose_reads_back_every_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            names = {f"V{i}": v for i, v in enumerate(FAKE.values())}
+            Path(tmp, ".env").write_text(
+                "".join(f"{k}={migrate.dotenv_quote(v)}\n" for k, v in names.items()))
+            Path(tmp, "docker-compose.yml").write_text(
+                "services:\n  a:\n    image: busybox\n    environment:\n"
+                + "".join(f"      - {k}=${{{k}}}\n" for k in names))
+            env = compose_env(Path(tmp, "docker-compose.yml"), tmp)["a"]
+            for k, v in names.items():
+                self.assertEqual(env[k].replace("$$", "$"), v)
+
+
+if __name__ == "__main__":
+    unittest.main()
