@@ -34,7 +34,9 @@ Safety rules (see CLAUDE.md):
 
 Environment: DEPLOY_HOST (default jstarr-beelink) and DEPLOY_CLONE (default
 ~/Source/mediaserver) pick the server and its clone; DEPLOY_ROOT (same as
---root) treats a directory as the server's / (for tests).
+--root) treats a directory as the server's / (for tests). Only file paths
+move under it: systemctl, docker and sudo still act on this machine, so it
+also needs DEPLOY_TEST_SHIMS=1, which says those commands are test shims.
 """
 
 import argparse
@@ -1404,12 +1406,18 @@ def main(argv=None):
     p.add_argument("--local", action="store_true",
                    help="work on this machine instead of over ssh")
     p.add_argument("--root", default=os.environ.get("DEPLOY_ROOT"),
-                   help="treat DIR as the server's / (implies --local)")
+                   help="treat DIR as the server's / (implies --local; tests "
+                   "only, needs DEPLOY_TEST_SHIMS=1)")
     p.add_argument("--expect-commit", metavar="SHA",
                    help="refuse unless HEAD is SHA (set by the ssh hop)")
     args = p.parse_args(argv)
     if args.diff and args.no_actions:
         p.error("--diff and --no-actions do not combine")
+    if args.root and Path(args.root).resolve() != Path("/") and \
+            os.environ.get("DEPLOY_TEST_SHIMS") != "1":
+        p.error("--root only moves file paths: systemctl, docker and sudo "
+                "would still act on this machine. It is for the test suite, "
+                "which shims them and sets DEPLOY_TEST_SHIMS=1")
     sys.stdout.reconfigure(line_buffering=True)
     server = os.environ.get("DEPLOY_HOST", DEFAULT_HOST).split(".")[0]
     local = args.local or args.root or \

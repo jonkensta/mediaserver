@@ -282,6 +282,7 @@ class World:
         self.env.update(
             PATH=f"{self.bin}:{os.environ['PATH']}",
             DEPLOY_ROOT=str(self.root),
+            DEPLOY_TEST_SHIMS="1",
             SHIM_STATE=str(self.state),
             SHIM_LOG=str(self.log),
         )
@@ -1421,6 +1422,15 @@ def test_refuses_dirty_tree(world):
     rc, out, calls = world.run()
     assert rc == 1
     assert "not clean" in out
+    assert calls == []
+
+
+def test_fake_root_needs_the_shim_flag(world):
+    env = dict(world.env)
+    del env["DEPLOY_TEST_SHIMS"]
+    rc, out, calls = world.run("--diff", env=env)
+    assert rc == 2
+    assert "DEPLOY_TEST_SHIMS=1" in out
     assert calls == []
 
 
