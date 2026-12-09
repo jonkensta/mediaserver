@@ -416,6 +416,13 @@ DELUGE = "/usr/local/bin/deluge-list-torrents"
 def test_first_install_puts_every_file_in_place(world):
     rc, out, calls = world.run()
     assert rc == 0, out
+    # The shim drops -o/-g (it cannot chown), so check what deploy asked for.
+    for argv in [c["argv"] for c in calls if c["argv"][:2] == ["sudo", "install"]]:
+        target = argv[-1]
+        mode = "0755" if "/usr/local/bin/" in target else \
+            "0640" if "/etc/nut/" in target else "0644"
+        assert argv[2:6] == ["-o", str(os.getuid()), "-g", str(os.getgid())] \
+            and argv[6:8] == ["-m", mode], argv
     for rel in subprocess.run(["git", "ls-files"], cwd=world.repo,
                               capture_output=True, text=True).stdout.split():
         if rel.endswith(".example") or not rel.startswith(("stacks/", "host/")):
@@ -910,6 +917,9 @@ def test_invalid_authelia_config_stops_before_installing(synced):
     assert rc == 1
     assert "configuration.yml is not valid" in out
     assert synced.effects(calls) == ["check authelia"]
+    # The live file was never touched.
+    assert synced.installed("/opt/mediaserver/authelia/configuration.yml"
+                            ).read_bytes().endswith(b"# drift\n")
 
 
 # --------------------------------------------------------------------------
