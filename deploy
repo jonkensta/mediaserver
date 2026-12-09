@@ -81,6 +81,8 @@ AUTHELIA_CONFIG = "/opt/mediaserver/authelia/configuration.yml"
 MEDIA_COMPOSE = "/opt/mediaserver/docker-compose.yml"
 PIHOLE_COMPOSE = "/opt/pihole/docker-compose.yml"
 CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
+# Installed together or not at all (see Deploy.unpair).
+PAIRED = (AUTHELIA_CONFIG, MEDIA_COMPOSE)
 SCRUTINY_CONFIG = "/opt/mediaserver/scrutiny/config/collector.yaml"
 # Secrets the old hand-edited files may hold that are not in a .env file.
 SECRET_FILES = ["/opt/mediaserver/authelia/smtp_password",
@@ -1258,6 +1260,7 @@ class Deploy:
         confs = [e for e in todo if e.target.startswith(PROXY_CONFS + "/")]
         if confs:
             self.install_proxy_confs(confs)
+        written = []
         try:
             for e in todo:
                 if e in confs:
@@ -1268,6 +1271,7 @@ class Deploy:
                     write_stack_file(self.host, e)
                 else:
                     install_host_file(self.host, e)
+                written.append(e)
                 if e.content_changed:
                     self.changed.add(e.target)
         except (Fail, OSError) as err:
@@ -1276,6 +1280,7 @@ class Deploy:
             self.pending.append(f"install stopped: {err}. The files after it "
                                 "were not installed; fix this and run deploy "
                                 "again.")
+            self.unpair(todo, written)
         self.backups.prune()
         self.changed |= self.leftovers
         try:
@@ -1295,6 +1300,36 @@ class Deploy:
                                     f"next run in {PENDING_FILE}: {err}")
         self.report()
         return 1 if self.pending else 0
+
+    def unpair(self, todo, written):
+        """After an install stopped partway: if only one of configuration.yml
+        and the mediaserver compose file went in, put it back as it was. The
+        new YAML needs the new compose file's *_FILE secrets, and the old
+        YAML clashes with them (Authelia refuses a secret set both inline
+        and from a file), so either one alone would take forward auth down
+        at authelia's next start."""
+        pair = [e for e in todo if e.target in PAIRED and e.content_changed]
+        done = [e for e in pair if e in written]
+        if len(pair) < 2 or len(done) != 1:
+            return
+        e = done[0]
+        try:
+            if e.old is None:
+                where = f"moved to {self.backups.stash(e)}"
+            else:
+                restore_stack_file(self.host, e)
+                where = "its old contents were put back"
+        except (Fail, OSError) as err:
+            self.pending.append(
+                f"{e.target} is installed without its partner "
+                f"{next(x.target for x in pair if x is not e)}, and could not "
+                f"be rolled back ({err}): restore it from {BACKUP_DIR} by "
+                "hand before authelia restarts")
+            return
+        self.changed.discard(e.target)
+        self.pending.append(f"{e.target} was rolled back ({where}): it goes "
+                            "in only together with "
+                            f"{next(x.target for x in pair if x is not e)}")
 
     def hold_back_authelia(self, todo):
         """Leave a new configuration.yml (and the compose file) uninstalled

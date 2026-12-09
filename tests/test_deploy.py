@@ -1219,6 +1219,27 @@ def test_stale_authelia_keeps_its_yaml_when_reload_is_blocked(synced):
         "sudo systemctl reload mediaserver.service", "restart authelia"]
 
 
+def test_authelia_yaml_is_rolled_back_when_the_compose_file_fails(synced):
+    # The YAML alone would meet the old container's environment at its next
+    # restart: it goes in only together with the compose file.
+    yaml = "/opt/mediaserver/authelia/configuration.yml"
+    synced.drift(yaml)
+    synced.drift(COMPOSE)
+    old_yaml = synced.installed(yaml).read_bytes()
+    os.link(synced.installed(COMPOSE), synced.tmp / "compose-elsewhere.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "hard links" in out
+    assert f"{yaml} was rolled back" in out
+    assert synced.installed(yaml).read_bytes() == old_yaml
+    assert synced.installed(COMPOSE).read_bytes().endswith(b"# drift\n")
+    assert synced.effects(calls) == ["check compose mediaserver",
+                                     "check authelia"]
+    # Nothing is left half-applied for the next run to finish.
+    rc, out, _ = synced.run("--diff")
+    assert "pending" not in out
+
+
 def test_authelia_not_restarted_when_compose_install_did_not_happen(
         world, monkeypatch):
     # As after an install that stopped before the compose file: the new YAML

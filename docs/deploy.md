@@ -163,6 +163,11 @@ record it, paste it into a review or a chat, or pipe it to a file.
    - `host/` files go through `sudo install`: root:root, 0755 under
      `/usr/local/bin`, 0644 elsewhere. `/etc/nut` files keep their existing
      owner, group and mode (new ones: root, the group of `/etc/nut`, 0640).
+   - `authelia/configuration.yml` and `/opt/mediaserver/docker-compose.yml`
+     go in together: the new YAML needs the compose file's `*_FILE`
+     secrets, and Authelia refuses a secret set both inline and from a
+     file. If the install stops after one of them and before the other, the
+     one already written is put back.
    - The old copy of every replaced file goes to
      `/opt/<stack>/.deploy-backups/<YYYYmmddTHHMMSS>/` (directories 0700,
      files 0600; host files under mediaserver's run, in `host/`). Only the
@@ -262,6 +267,29 @@ been copied out of the old ones: the deploy overwrites them.
    `/opt/mediaserver/.deploy-backups/` and `/opt/pihole/.deploy-backups/`
    (they hold the old files with the secrets pasted in), and the
    `configuration.yml` copy from step 2.
+
+### Rolling back the cutover
+
+The old compose file and `configuration.yml` only work together, like the
+new ones: restoring just one of them leaves authelia unable to start. To go
+back, restore **both** from the backup run the cutover deploy made (its
+path is on the `Backups:` line it printed), then recreate the containers:
+
+```bash
+cd /opt/mediaserver
+run=.deploy-backups/YYYYmmddTHHMMSS      # the cutover deploy's run
+cat "$run/docker-compose.yml" > docker-compose.yml
+cat "$run/authelia/configuration.yml" > authelia/configuration.yml
+sudo systemctl reload mediaserver.service
+docker logs authelia
+```
+
+`cat >` rewrites each file in place, keeping its owner and mode. For
+Pi-hole, restore `/opt/pihole/.deploy-backups/<run>/docker-compose.yml` the
+same way and `sudo systemctl reload docker-compose@pihole.service`. The
+`.env` and secret files can stay: the old files do not read them. This is
+an emergency exit, so `./deploy --diff` shows drift afterwards; fix the
+problem in the repo and deploy again.
 
 `update-deluge-port` still reads the Gluetun key from
 `/etc/mediaserver/gluetun-api-key`, a second copy of `GLUETUN_API_KEY`; keep
