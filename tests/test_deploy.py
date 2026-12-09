@@ -1381,6 +1381,23 @@ def test_signal_during_a_write_waits_for_the_whole_file(tmp_path, monkeypatch,
     assert events == ["written", ("signal", b"new\n")]
 
 
+def test_new_stack_files_are_readable_whatever_the_umask(tmp_path):
+    # Authelia (UID 1012) must read a configuration.yml written by jstarr.
+    host = deploy.Host(tmp_path)
+    (tmp_path / "opt/mediaserver").mkdir(parents=True)
+    target = "/opt/mediaserver/authelia/sub/configuration.yml"
+    e = types.SimpleNamespace(target=target, old=None, data=b"x: 1\n",
+                              stack="mediaserver")
+    old_umask = os.umask(0o077)
+    try:
+        deploy.write_stack_file(host, e)
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(host.path(target).stat().st_mode) == 0o644
+    for d in ("/opt/mediaserver/authelia", "/opt/mediaserver/authelia/sub"):
+        assert stat.S_IMODE(host.path(d).stat().st_mode) == 0o755
+
+
 def test_failed_new_file_write_leaves_nothing(tmp_path, monkeypatch):
     host = deploy.Host(tmp_path)
     e = types.SimpleNamespace(target="/opt/mediaserver/new.conf", old=None,

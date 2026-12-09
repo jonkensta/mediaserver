@@ -27,9 +27,9 @@ Safety rules (see CLAUDE.md):
 - Nothing on the server is deleted (except backup runs beyond the last 5)
   and no existing directory is chowned or chmodded.
 - stacks/ files are written as the invoking user; a replaced file keeps its
-  owner, group and mode. host/ files are installed with sudo, root:root,
-  0755 under /usr/local/bin and 0644 elsewhere, and a wrong owner or mode
-  counts as drift; /etc/nut files keep the owner, group and mode they have
+  owner, group and mode, a new one is 0644 (new directories 0755). host/
+  files are installed with sudo, root:root, 0755 under /usr/local/bin and
+  0644 elsewhere, and a wrong owner or mode counts as drift; /etc/nut files keep the owner, group and mode they have
   (new ones: root, the group of /etc/nut, 0640). The old copy of every
   replaced file goes into /opt/<stack>/.deploy-backups/<run>/ (0700).
 - mount-das, mergerfs and mediaserver are never started, stopped or
@@ -990,10 +990,28 @@ def _rewrite(fd, data):
         os.fsync(f.fileno())
 
 
+NEW_FILE_MODE = 0o644
+NEW_DIR_MODE = 0o755
+
+
+def make_dirs(path):
+    """Create path's missing directories 0755 whatever the umask (with 077,
+    containers running as other users could not reach the files)."""
+    missing = []
+    for parent in [path, *path.parents]:
+        if parent.exists():
+            break
+        missing.append(parent)
+    for d in reversed(missing):
+        d.mkdir()
+        d.chmod(NEW_DIR_MODE)
+
+
 def write_stack_file(host, e):
     """Write in place, so the file keeps its owner, group, mode and inode (a
     non-root user cannot give a replacement file someone else's owner, and
-    e.g. authelia reads its config as that owner).
+    e.g. authelia reads its config as that owner). A new file is 0644,
+    whatever the umask: containers read these as their own users.
 
     In-place writes are not atomic, so: never through a symlink, never into
     a file with other hard links (they would change too), signals that would
@@ -1002,11 +1020,12 @@ def write_stack_file(host, e):
     fails half-written is removed."""
     p = host.path(e.target)
     if e.old is None:
-        p.parent.mkdir(parents=True, exist_ok=True)
+        make_dirs(p.parent)
         with held_signals():
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                         os.O_NOFOLLOW, 0o666)
+                         os.O_NOFOLLOW, NEW_FILE_MODE)
             try:
+                os.fchmod(fd, NEW_FILE_MODE)
                 _rewrite(fd, e.data)
             except OSError:
                 os.unlink(p)
