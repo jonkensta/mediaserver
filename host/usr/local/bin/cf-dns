@@ -9,9 +9,9 @@ Usage:
 The API token is read from, in order: $CLOUDFLARE_API_TOKEN; the Bitwarden
 item dash.cloudflare.com, hidden field dns-edit-token (only when a live
 bw-session key exists - a locked vault is silently skipped, never prompted);
-/etc/mediaserver/cloudflare-api-token; or the CLOUDFLARE_API_TOKEN line in
-/opt/mediaserver/docker-compose.yml (the cloudflare-ddns service, which needs
-the token there regardless). It is a scoped token (Zone.DNS:Edit +
+/etc/mediaserver/cloudflare-api-token; or CLOUDFLARE_API_TOKEN in
+/opt/mediaserver/.env (the compose secrets file, which the cloudflare-ddns
+service needs regardless). It is a scoped token (Zone.DNS:Edit +
 Zone.Zone:Read) and never appears on a command line or in output.
 """
 
@@ -25,7 +25,7 @@ import urllib.request
 ZONE = "jstarr.me"
 DEFAULT_TARGET = f"home.{ZONE}"
 API = "https://api.cloudflare.com/client/v4"
-COMPOSE_FILE = "/opt/mediaserver/docker-compose.yml"
+ENV_FILE = "/opt/mediaserver/.env"
 TOKEN_FILE = "/etc/mediaserver/cloudflare-api-token"
 
 
@@ -55,6 +55,43 @@ def token_from_bitwarden():
     return None
 
 
+def dotenv_value(path, name):
+    """Return NAME's value from a docker compose .env file, or None.
+
+    Follows compose's quoting: 'single' is literal, "double" takes backslash
+    escapes, and an unquoted value ends at " #".
+    """
+    with open(path) as f:
+        lines = f.read().splitlines()
+    for line in reversed(lines):  # the last assignment wins, as in compose
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, val = line.partition("=")
+        if not sep or key.strip() != name:
+            continue
+        val = val.strip()
+        if val[:1] == "'":
+            end = val.find("'", 1)
+            return val[1:end] if end > 0 else None
+        if val[:1] == '"':
+            out, i = [], 1
+            while i < len(val):
+                c = val[i]
+                if c == '"':
+                    return "".join(out)
+                if c == "\\" and i + 1 < len(val):
+                    i += 1
+                    c = {"n": "\n", "t": "\t", "r": "\r"}.get(val[i], val[i])
+                elif c == "$" and val[i + 1:i + 2] == "$":
+                    i += 1
+                out.append(c)
+                i += 1
+            return None
+        return re.split(r"\s#", val, maxsplit=1)[0].strip()
+    return None
+
+
 def get_token():
     tok = os.environ.get("CLOUDFLARE_API_TOKEN")
     if tok:
@@ -68,13 +105,12 @@ def get_token():
     except OSError:
         pass
     try:
-        with open(COMPOSE_FILE) as f:
-            m = re.search(r"CLOUDFLARE_API_TOKEN=(\S+)", f.read())
-            if m:
-                return m.group(1)
+        tok = dotenv_value(ENV_FILE, "CLOUDFLARE_API_TOKEN")
+        if tok:
+            return tok
     except OSError:
         pass
-    sys.exit(f"cf-dns: no API token in $CLOUDFLARE_API_TOKEN, {TOKEN_FILE}, or {COMPOSE_FILE}")
+    sys.exit(f"cf-dns: no API token in $CLOUDFLARE_API_TOKEN, {TOKEN_FILE}, or {ENV_FILE}")
 
 
 def api(token, method, path, body=None):
