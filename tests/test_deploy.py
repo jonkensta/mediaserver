@@ -337,7 +337,7 @@ class World:
         (s / "units").mkdir(parents=True)
         (s / "running").mkdir()
         for unit in ["mediaserver.service", "docker-compose@pihole.service",
-                     "docker.service"]:
+                     "docker.service", "smartd.service"]:
             (s / "units" / unit).write_text("active\n")
         (s / "units/drain-branch.service").write_text("inactive\n")
         for name in ["swag", "deluge", "authelia", "scrutiny"]:
@@ -968,12 +968,12 @@ def test_invalid_authelia_config_stops_before_installing(synced):
      ["install etc/systemd/system/mount-das.service",
       "sudo systemctl daemon-reload"]),
     ("/etc/smartd.conf",
-     ["install etc/smartd.conf", "sudo systemctl restart smartd.service"]),
+     ["install etc/smartd.conf", "sudo systemctl try-restart smartd.service"]),
     ("/etc/conf.d/smartd",
-     ["install etc/conf.d/smartd", "sudo systemctl restart smartd.service"]),
+     ["install etc/conf.d/smartd", "sudo systemctl try-restart smartd.service"]),
     ("/usr/local/bin/das-thermal-shutdown",
      ["install usr/local/bin/das-thermal-shutdown",
-      "sudo systemctl restart smartd.service"]),
+      "sudo systemctl try-restart smartd.service"]),
     ("/etc/nut/ups.conf", ["install etc/nut/ups.conf"]),
     ("/usr/local/bin/relay", ["install usr/local/bin/relay"]),
     (CONF, ["exec swag nginx -t", "exec swag nginx -s reload"]),
@@ -1057,7 +1057,7 @@ def test_no_actions_installs_and_lists_follow_ups(synced):
         "install etc/smartd.conf",
         "install etc/systemd/system/drain-branch.timer"]
     for cmd in ["sudo systemctl daemon-reload",
-                "sudo systemctl restart smartd.service",
+                "sudo systemctl try-restart smartd.service",
                 "docker exec swag nginx -s reload",
                 "sudo systemctl reload mediaserver.service",
                 "docker restart authelia"]:
@@ -1370,11 +1370,20 @@ def test_failed_install_still_runs_follow_ups_for_installed_files(synced):
     assert "install stopped: installing /usr/local/bin/relay failed" in out
     assert synced.effects(calls) == [
         "install etc/smartd.conf", "install usr/local/bin/relay",
-        "sudo systemctl restart smartd.service"]
+        "sudo systemctl try-restart smartd.service"]
     # Files after the failure were left for the next run.
     assert synced.installed(
         "/opt/mediaserver/scrutiny/config/collector.yaml"
     ).read_bytes().endswith(b"# drift\n")
+
+
+def test_stopped_smartd_is_not_started(synced):
+    (synced.state / "units/smartd.service").write_text("inactive\n")
+    synced.drift("/etc/smartd.conf")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "smartd.service is inactive, so it was not restarted" in out
+    assert synced.effects(calls) == ["install etc/smartd.conf"]
 
 
 def test_failed_follow_up_is_redone_by_the_next_run(synced):
@@ -1493,7 +1502,7 @@ def test_proxy_confs_wait_for_swag(synced):
     assert "swag is not running" in out
     assert synced.installed(CONF).read_bytes().endswith(b"# drift\n")
     assert synced.effects(calls) == [
-        "install etc/smartd.conf", "sudo systemctl restart smartd.service"]
+        "install etc/smartd.conf", "sudo systemctl try-restart smartd.service"]
 
 
 # --------------------------------------------------------------------------
@@ -1510,6 +1519,8 @@ def test_proxy_confs_wait_for_swag(synced):
     ["sudo", "systemctl", "kill", "mergerfs.service"],
     ["sudo", "systemctl", "stop", "docker.service"],
     ["sudo", "systemctl", "restart", "smartd.service", "mount-das.service"],
+    ["sudo", "systemctl", "restart", "smartd.service"],
+    ["sudo", "systemctl", "start", "smartd.service"],
     ["sudo", "systemctl", "isolate", "rescue.target"],
     ["sudo", "systemctl", "reload", "mergerfs.service"],
     ["docker", "compose", "up", "-d"],
@@ -1531,7 +1542,7 @@ def test_runner_refuses(argv):
 
 @pytest.mark.parametrize("argv", [
     ["sudo", "systemctl", "daemon-reload"],
-    ["sudo", "systemctl", "restart", "smartd.service"],
+    ["sudo", "systemctl", "try-restart", "smartd.service"],
     ["sudo", "systemctl", "reload", "mediaserver.service"],
     ["sudo", "systemctl", "reload", "docker-compose@pihole.service"],
     ["systemctl", "is-active", "mediaserver.service"],

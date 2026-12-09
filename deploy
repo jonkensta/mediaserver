@@ -118,7 +118,7 @@ SYSTEMCTL_READ_ONLY = {"is-active", "is-enabled", "is-failed", "status",
                        "show", "cat", "list-units"}
 SYSTEMCTL_ALLOWED = {
     ("daemon-reload",),
-    ("restart", "smartd.service"),
+    ("try-restart", "smartd.service"),
     ("reload", "mediaserver.service"),
     ("reload", "docker-compose@pihole.service"),
 }
@@ -1304,8 +1304,19 @@ class Deploy:
             for u in units:
                 say(f"  {os.path.basename(u)}")
         if changed & SMARTD_FILES:
-            self.act(["sudo", "systemctl", "restart", "smartd.service"],
-                     "smartd config or das-thermal-shutdown changed")
+            # try-restart: a smartd someone stopped (e.g. while working on
+            # the DAS, where it could cut the enclosure's power) stays
+            # stopped. It reads the new files when it is started.
+            unit = "smartd.service"
+            state = unit_state(unit) if self.actions else "active"
+            if state == "active":
+                self.act(["sudo", "systemctl", "try-restart", unit],
+                         "smartd config or das-thermal-shutdown changed")
+            else:
+                self.pending.append(
+                    f"{unit} is {state}, so it was not restarted (deploy does "
+                    "not start it); it reads the new config when started: "
+                    f"sudo systemctl start {unit}")
         nut = sorted(t for t in changed if t.startswith(NUT_DIR + "/"))
         if nut:
             say("NUT config changed: " + ", ".join(nut) + ". Nothing was "
