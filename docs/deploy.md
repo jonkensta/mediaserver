@@ -82,8 +82,12 @@ notice a change to one and runs no follow-up for it. Apply it yourself:
   script disagree.
 
 `.gitignore` excludes `.env`, `stacks/mediaserver/authelia/users_database.yml`
-and `stacks/mediaserver/authelia/secrets/`. Never commit a real credential,
-token or email address: placeholders only.
+and `stacks/mediaserver/authelia/secrets/`. Never commit a real credential
+or token: placeholders only. The only real email addresses in tracked files
+are the server's own addresses in installed files (drain-branch's
+recipient, SMTP login and sender; Authelia's and Healthchecks' senders;
+SWAG's certificate contact). Never add another: the other logins and
+addresses live in `.env`.
 
 ## Running deploy
 

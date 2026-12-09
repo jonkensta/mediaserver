@@ -99,10 +99,16 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
   whose *name* contains "not registered" would otherwise match and lose its
   data. Preview with
   `--dry-run` first. Never use `mergerfs-hardlink-downloads --no-verify`.
-- **This is a public repo: never commit a real credential, token or email
-  address.** Secrets live only on the server (`.env` files, Authelia secret
-  files, and others listed in [docs/deploy.md](docs/deploy.md)); the repo
-  holds `${VAR}` references and `YOUR_*` placeholders in `*.example` files.
+- **This is a public repo: never commit a real credential or token, and no
+  new real email address.** Secrets live only on the server (`.env` files,
+  Authelia secret files, and others listed in
+  [docs/deploy.md](docs/deploy.md)); the repo holds `${VAR}` references and
+  `YOUR_*` placeholders in `*.example` files. The installed files do carry
+  the owner's own addresses on the server's domain (drain-branch's
+  recipient, SMTP login and sender; Authelia's and Healthchecks' senders;
+  SWAG's certificate contact), because they are installed byte-for-byte;
+  changing one means changing the tracked file. Never add another real
+  address: the other logins and addresses live in `.env`.
 - Keep scrutiny's `devices:` list in the compose file in sync with
   `host/etc/smartd.conf` when drives change.
 
