@@ -12,12 +12,15 @@ which are never deployed:
 
 From a workstation it refuses a dirty tree or a HEAD that is not origin/main,
 then runs itself on the server over `ssh -t` (after `git pull --ff-only` in
-the server's clone). On the server, or with --local, it works locally:
+the server's clone, and only if that clone is then a clean checkout of the
+same commit). On the server, or with --local, it works locally:
 
     deploy --diff         read-only: same / changed / new / extra per file,
                           with secrets masked; exit 0 in sync, 1 on drift
     deploy                validate, install, then run only the follow-up
-                          actions the changed files need
+                          actions the changed files need; follow-ups that
+                          fail or are deferred are recorded and redone by
+                          the next run
     deploy --no-actions   validate and install; print the follow-ups instead
 
 Safety rules (see CLAUDE.md):
@@ -33,6 +36,8 @@ Safety rules (see CLAUDE.md):
   restarted: the command runner refuses it. mediaserver.service is only
   reloaded, and only while the pool is mounted and no drain-branch run is
   active or needs attention.
+- sudo asks for its password before anything is written; dockerd is never
+  woken (no docker command runs while docker.service is inactive).
 
 Environment: DEPLOY_HOST (default jstarr-beelink) and DEPLOY_CLONE (default
 ~/Source/mediaserver) pick the server and its clone; DEPLOY_ROOT (same as
