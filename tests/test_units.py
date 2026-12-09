@@ -16,14 +16,27 @@ def directives(unit, key):
             if line.startswith(key + "=")]
 
 
+def drain_constant(name):
+    return re.search(rf'^{name} = "([^"]+)"',
+                     (REPO / "host/usr/local/bin/drain-branch").read_text(),
+                     re.M)[1]
+
+
 def test_mediaserver_reload_takes_the_drain_lock():
     # A reload while a drain has the pool containers stopped would restart
     # them with files moving underneath.
-    lock = re.search(r'^LOCK = "([^"]+)"',
-                     (REPO / "host/usr/local/bin/drain-branch").read_text(),
-                     re.M)[1]
-    (reload,) = directives("mediaserver.service", "ExecReload")
+    lock = drain_constant("LOCK")
+    *checks, reload = directives("mediaserver.service", "ExecReload")
     argv = shlex.split(reload)
     assert argv[:3] == ["/usr/bin/flock", "--nonblock", lock]
     assert argv[3:] == ["/usr/bin/docker", "compose", "up", "-d",
                         "--remove-orphans"]
+
+
+def test_mediaserver_reload_refuses_while_a_drain_needs_attention():
+    # The containers stay down until the leftover of a drain run is
+    # resolved; a manual reload must not bring them back either.
+    *checks, _ = directives("mediaserver.service", "ExecReload")
+    flags = [drain_constant("NEEDS_RECOVERY"), drain_constant("STOPPED_STATE")]
+    assert [shlex.split(c) for c in checks] == [
+        ["/usr/bin/test", "!", "-e", f] for f in flags]

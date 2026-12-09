@@ -124,7 +124,13 @@ and 2026-10-13 (3 tries). The retry loop above absorbs this.
   `flock --nonblock /run/lock/drain-branch.lock`: a reload while a drain run
   has the pool containers stopped would bring them back with files moving
   underneath. Whichever comes second fails (the reload exits 1; a drain
-  starting mid-reload refuses to run).
+  starting mid-reload refuses to run). It also fails while
+  `/var/lib/drain-branch/needs-recovery` or `/run/drain-branch.stopped`
+  exists, since a drain run left the containers down on purpose.
+- `ExecStart`/`ExecStop` take no lock and check no flag (a boot must not
+  depend on them), so **do not start, stop or restart
+  `mediaserver.service` during a drain window or while a drain flag
+  exists**: a restart brings every container back.
 - All media services run as PUID/PGID 1012, the `media` user.
 
 ### Only this unit may start the media containers
@@ -237,12 +243,14 @@ Preconditions (all enforced by the script):
   setfattr -n user.mergerfs.category.create -v mspmfs /mnt/merged/.mergerfs
   ```
 
-- Do not start or reload `mediaserver.service` during the window. (A reload
-  takes drain-branch's lock and fails while a run holds it.)
+- Do not start, restart or reload `mediaserver.service` during the window.
+  (A reload takes drain-branch's lock and fails while a run holds it; a
+  restart is not guarded at all.)
 - If `/var/lib/drain-branch/needs-recovery` or `/run/drain-branch.stopped`
   exists, a previous run needs attention: the containers stay down and new
   runs refuse until it is resolved. `./deploy` will not reload
-  `mediaserver.service` while either exists.
+  `mediaserver.service` while either exists, and the reload itself refuses
+  too.
 
 For the next retirement (from the unit's own comment): set the source in
 `drain-branch.service`, make it NC with `category.create=mspmfs` (see

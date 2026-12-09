@@ -12,7 +12,10 @@ For the storage chain itself (DAS, thermal shutdown, drain-branch) see
 # Status of the whole storage/stack chain
 sudo systemctl status mount-das.service mergerfs.service mediaserver.service
 
-# Restart the media containers (never restart mount-das: it power-cycles the DAS)
+# Restart the media containers (never restart mount-das: it power-cycles the
+# DAS). Not during a drain-branch window, and not while
+# /var/lib/drain-branch/needs-recovery or /run/drain-branch.stopped exists:
+# the restart is unguarded and brings back containers a drain stopped.
 sudo systemctl restart mediaserver.service
 
 # Logs

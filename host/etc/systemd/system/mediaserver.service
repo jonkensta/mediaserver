@@ -21,6 +21,11 @@ ExecStartPre=-/usr/bin/docker network create mediaserver
 ExecStartPre=-/usr/bin/docker compose pull --ignore-buildable
 ExecStart=/usr/bin/docker compose up --remove-orphans
 ExecStop=/usr/bin/docker compose down
+# Not while a drain-branch run needs attention: it left the pool containers
+# stopped on purpose (a batch it could not roll back, or containers it has
+# yet to restore), and a reload would bring them back.
+ExecReload=/usr/bin/test ! -e /var/lib/drain-branch/needs-recovery
+ExecReload=/usr/bin/test ! -e /run/drain-branch.stopped
 # Under drain-branch's lock: a reload while a drain run has stopped the pool
 # containers would bring them back with files moving underneath. A drain
 # takes the lock before it stops anything, so whichever comes second fails

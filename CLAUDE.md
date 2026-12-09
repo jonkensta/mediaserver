@@ -44,6 +44,12 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
 - **Never restart `mount-das.service`** (or have tooling start/stop/restart
   `mount-das`, `mergerfs` or `mediaserver`): restarting mount-das
   power-cycles the DAS. A changed unit needs only `daemon-reload`.
+- **Never start, restart or reload `mediaserver.service` during a
+  drain-branch window, or while `/var/lib/drain-branch/needs-recovery` or
+  `/run/drain-branch.stopped` exists**: a drain run keeps the pool
+  containers stopped while files move (or after a batch it could not roll
+  back). The reload refuses in those cases; start and restart are not
+  guarded.
 - **Never `mkdir` under `/mnt/merged` while the pool is unmounted.** The
   five containers that mount the pool (deluge radarr sonarr bazarr jellyfin)
   use long-form binds with `create_host_path: false`; with the pool absent
