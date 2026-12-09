@@ -519,6 +519,23 @@ class GluetunApiKeyTests(unittest.TestCase):
                 migrate.gluetun_api_key(value)
 
 
+class KimaiUrlTests(unittest.TestCase):
+    def test_query_order_does_not_matter(self):
+        for query in ["charset=utf8mb4&serverVersion=8.3.0",
+                      "serverVersion=8.3.0&charset=utf8mb4"]:
+            url = f"mysql://kimai:p%40ss@kimai-db/kimai?{query}"
+            self.assertEqual(migrate.kimai_url_encoded(url), "p%40ss", query)
+            self.assertEqual(migrate.kimai_url_password(url), "p@ss", query)
+
+    def test_other_urls_are_refused(self):
+        for url in ["mysql://kimai:p@kimai-db/kimai?charset=utf8mb4",
+                    "mysql://kimai:p@kimai-db/kimai?charset=utf8mb4&serverVersion=8.3.0&x=1",
+                    "mysql://root:p@kimai-db/kimai?charset=utf8mb4&serverVersion=8.3.0",
+                    "mysql://kimai:p@other/kimai?charset=utf8mb4&serverVersion=8.3.0"]:
+            with self.assertRaises(migrate.Unsupported, msg=url):
+                migrate.kimai_url_encoded(url)
+
+
 class UnescapeDollarsTests(unittest.TestCase):
     LITERAL = {"pass$5": "pass$5", "end$": "end$", "a$-b": "a$-b", "a$ b": "a$ b",
                "a$$b": "a$b", "a$$$5": "a$$5", "$$$$": "$$"}
