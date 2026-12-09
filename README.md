@@ -31,8 +31,8 @@ sudo mkdir -p /opt/mediaserver/kimai/{data,plugins,mysql}
 sudo mkdir -p /opt/pihole/config
 
 # Copy the compose files to their respective destinations, naming them docker-compose.yml
-sudo cp docker-compose.mediaserver.yml /opt/mediaserver/docker-compose.yml
-sudo cp docker-compose.pihole.yml /opt/pihole/docker-compose.yml
+sudo cp stacks/mediaserver/docker-compose.yml /opt/mediaserver/docker-compose.yml
+sudo cp stacks/pihole/docker-compose.yml /opt/pihole/docker-compose.yml
 
 # Set permissions
 sudo chown -R media:media /opt/mediaserver
@@ -44,10 +44,10 @@ sudo chown -R media:media /opt/pihole
 Install the host utility scripts to `/usr/local/bin`:
 
 ```bash
-sudo install -m755 bin/relay /usr/local/bin/
-sudo install -m755 bin/await-block-devices /usr/local/bin/
-sudo install -m755 bin/update-deluge-port /usr/local/bin/
-sudo install -m755 bin/mergerfs-hardlink-downloads /usr/local/bin/
+sudo install -m755 host/usr/local/bin/relay /usr/local/bin/
+sudo install -m755 host/usr/local/bin/await-block-devices /usr/local/bin/
+sudo install -m755 host/usr/local/bin/update-deluge-port /usr/local/bin/
+sudo install -m755 host/usr/local/bin/mergerfs-hardlink-downloads /usr/local/bin/
 ```
 
 Install required dependencies:
@@ -69,7 +69,7 @@ The three `deluge-*` scripts run *inside* the deluge container and need
 docker exec deluge python3 -m venv /config/venv
 docker exec deluge /config/venv/bin/pip install deluge-client
 for s in deluge-list-torrents deluge-remove-torrent deluge-update-tracker; do
-  docker cp "bin/$s" "deluge:/usr/local/bin/$s"
+  docker cp "containers/deluge/usr/local/bin/$s" "deluge:/usr/local/bin/$s"
 done
 ```
 
@@ -84,9 +84,9 @@ docker network create mediaserver
 ```
 
 ```bash
-sudo cp systemd/mount-das.service /etc/systemd/system/
-sudo cp systemd/mergerfs.service /etc/systemd/system/
-sudo cp systemd/mediaserver.service /etc/systemd/system/
+sudo cp host/etc/systemd/system/mount-das.service /etc/systemd/system/
+sudo cp host/etc/systemd/system/mergerfs.service /etc/systemd/system/
+sudo cp host/etc/systemd/system/mediaserver.service /etc/systemd/system/
 
 # Keeps dockerd from auto-starting `restart: unless-stopped` containers before
 # the pool is mounted - see the note below.
@@ -128,7 +128,7 @@ sudo nano /opt/mediaserver/foundryvtt/secrets.json
 
 ### Credentials
 
-Before deploying, update all placeholder credentials in `docker-compose.mediaserver.yml` and `docker-compose.pihole.yml`:
+Before deploying, update all placeholder credentials in `stacks/mediaserver/docker-compose.yml` and `stacks/pihole/docker-compose.yml`:
 - PiHole admin password (`FTLCONF_webserver_api_password` — v6 renamed this from `WEBPASSWORD`)
 - VPN credentials (`OPENVPN_USER`, `OPENVPN_PASSWORD`)
 - Gluetun control-server API key (`HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`) — the
@@ -177,7 +177,7 @@ SWAG (Secure Web Application Gateway) provides reverse proxy and SSL termination
    `upstream_port` to 8001 (the `kimai/kimai2:apache` image listens on 8001,
    not 80 as the SWAG sample assumes):
    ```bash
-   sudo cp swag/proxy-confs/kimai.subdomain.conf /opt/mediaserver/swag/nginx/proxy-confs/
+   sudo cp stacks/mediaserver/swag/nginx/proxy-confs/kimai.subdomain.conf /opt/mediaserver/swag/nginx/proxy-confs/
    docker exec swag nginx -s reload
    ```
 
@@ -215,7 +215,7 @@ without auth still publishes that admin UI to the internet.
   is how you end up with a half-mounted pool that still looks healthy.
 - Hardlinks **are** enabled in `radarr`/`sonarr`. `mergerfs` uses the `epmfs`
   create policy so new files land on the same branch as their parent directory,
-  which is what makes hardlinks work across the pool. `bin/mergerfs-hardlink-downloads`
+  which is what makes hardlinks work across the pool. `host/usr/local/bin/mergerfs-hardlink-downloads`
   retroactively de-duplicates copies made before this was set up.
 - The `mount-das.service` will automatically retry mounting the DAS by power cycling it via the USB relay if it fails to mount: a failed start runs `ExecStopPost`, which opens the relay (power off), and the `Restart=on-failure` attempt 60s later closes it again (power on).
 - PIA hands out a new forwarded port on every VPN reconnect. Nothing schedules

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "await-block-devices"
+SCRIPT = Path(__file__).resolve().parents[1] / "host/usr/local/bin/await-block-devices"
 loader = importlib.machinery.SourceFileLoader("await_block_devices", str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 devices = importlib.util.module_from_spec(spec)

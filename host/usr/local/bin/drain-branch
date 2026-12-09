@@ -948,7 +948,7 @@ def main():
                    f"Every file has been moved off {source} "
                    f"({gib(run.moved_from[source])} in the last run).\n\n"
                    f"Before pulling the disk, remove {source} from mergerfs.service, "
-                   f"mount-das.service, etc/smartd.conf and the scrutiny devices list.")
+                   f"mount-das.service, /etc/smartd.conf and the scrutiny devices list.")
 
     if args.execute:
         log(f"done: moved {gib(run.moved)} this run")

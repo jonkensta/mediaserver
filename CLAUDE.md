@@ -12,8 +12,8 @@ This repository contains configuration files and utilities for managing a Docker
 
 1. **DAS Management** (`mount-das.service`)
    - Controls power to the DAS via USB relay at `/dev/ttyUSB0`
-   - Uses `bin/relay` Python script to send serial commands to power relay
-   - Uses `bin/await-block-devices` to wait for all 4 drives (by UUID) to appear
+   - Uses `host/usr/local/bin/relay` Python script to send serial commands to power relay
+   - Uses `host/usr/local/bin/await-block-devices` to wait for all 4 drives (by UUID) to appear
    - Mounts 4 data drives to `/mnt/00`-`/mnt/02` and `/mnt/05` (`/mnt/06` is
      retired: the two failed 4TB HGSTs are gone and a 12TB WD took slot 05;
      `/mnt/07`, `/mnt/04` and `/mnt/03`, 4TB 7200 rpm drives, were drained
@@ -56,8 +56,8 @@ This repository contains configuration files and utilities for managing a Docker
      not exist" instead of mounting an empty directory. Never `mkdir` under an
      unmounted `/mnt/merged`, and new pool mounts must use the same syntax.
 
-4. **Thermal protection** (`etc/smartd.conf` + `bin/das-thermal-shutdown`)
-   - smartd polls every DAS drive over SMART every 5 minutes (`etc/conf.d/smartd`)
+4. **Thermal protection** (`host/etc/smartd.conf` + `host/usr/local/bin/das-thermal-shutdown`)
+   - smartd polls every DAS drive over SMART every 5 minutes (`host/etc/conf.d/smartd`)
    - At 60°C it runs `das-thermal-shutdown`, which stops `mount-das.service`:
      dependents stop first, branches unmount, and the relay opens — physically
      cutting DAS power. Recovery is manual (find the cause, then
@@ -70,7 +70,7 @@ This repository contains configuration files and utilities for managing a Docker
    - The script ignores every smartd warning type except `Temperature`
      (other failures are logged, not acted on).
 
-5. **UPS / power loss** (NUT, `etc/nut/` + `bin/ups-sched-cmd`)
+5. **UPS / power loss** (NUT, `host/etc/nut/` + `host/usr/local/bin/ups-sched-cmd`)
    - CyberPower CP850PFCLCDa on USB, NUT `standalone` (`nut.target`).
    - Shutdown after 5 minutes on battery (`upssched` timer, cancelled when
      mains returns), or earlier if charge < 50% / runtime < 10 min
@@ -109,7 +109,7 @@ This repository contains configuration files and utilities for managing a Docker
 
 ### Utility Scripts
 
-Located in `bin/` and deployed to `/usr/local/bin/`:
+Located in `host/usr/local/bin/` and deployed to `/usr/local/bin/`:
 
 - `relay` - Python script using pyserial to control USB relay (commands: open, close, test)
 - `await-block-devices` - Python script using pyudev to wait for block devices by UUID (monotonic deadline, one udev enumeration per poll)
@@ -134,9 +134,9 @@ These scripts connect to the Deluge daemon over RPC. They use `/config/venv/bin/
 
 ```bash
 # Copy scripts into the container after modifying
-docker cp bin/deluge-list-torrents deluge:/usr/local/bin/deluge-list-torrents
-docker cp bin/deluge-remove-torrent deluge:/usr/local/bin/deluge-remove-torrent
-docker cp bin/deluge-update-tracker deluge:/usr/local/bin/deluge-update-tracker
+docker cp containers/deluge/usr/local/bin/deluge-list-torrents deluge:/usr/local/bin/deluge-list-torrents
+docker cp containers/deluge/usr/local/bin/deluge-remove-torrent deluge:/usr/local/bin/deluge-remove-torrent
+docker cp containers/deluge/usr/local/bin/deluge-update-tracker deluge:/usr/local/bin/deluge-update-tracker
 
 # List all torrents
 docker exec deluge deluge-list-torrents
@@ -185,16 +185,16 @@ Safety behaviour:
 
 ```bash
 # Dry-run (safe, default)
-bin/mergerfs-hardlink-downloads
+host/usr/local/bin/mergerfs-hardlink-downloads
 
 # Execute (stop mediaserver.service first, fix ownership after)
 sudo systemctl stop mediaserver.service
-bin/mergerfs-hardlink-downloads --execute
+host/usr/local/bin/mergerfs-hardlink-downloads --execute
 sudo chown -R media:media /mnt/0{0..7}
 sudo systemctl start mediaserver.service
 
 # Clean up leftover .hlnk_tmp files from an interrupted run
-bin/mergerfs-hardlink-downloads --clean-tmp
+host/usr/local/bin/mergerfs-hardlink-downloads --clean-tmp
 ```
 
 `--no-verify` restores the old size-only matching. Do not use it: two different
@@ -219,7 +219,7 @@ files of identical size will silently overwrite each other.
   containers stay down and new runs refuse until it is resolved.
 
   ```bash
-  bin/drain-branch /mnt/0X -v    # dry-run plan
+  host/usr/local/bin/drain-branch /mnt/0X -v    # dry-run plan
   journalctl -u drain-branch.service             # nightly progress
   ```
 
@@ -251,14 +251,14 @@ can reach it and it has no route out. Placeholders to replace on deploy:
 `YOUR_KIMAI_DB_PASSWORD` (appears twice: MYSQL_PASSWORD and DATABASE_URL),
 `YOUR_KIMAI_DB_ROOT_PASSWORD`, `YOUR_KIMAI_ADMIN_EMAIL`,
 `YOUR_KIMAI_ADMIN_PASSWORD` (ADMINMAIL/ADMINPASS create the superadmin on
-first start only). The proxy conf in `swag/proxy-confs/kimai.subdomain.conf`
+first start only). The proxy conf in `stacks/mediaserver/swag/nginx/proxy-confs/kimai.subdomain.conf`
 is the SWAG sample with `upstream_port` changed to 8001 — the
 `kimai/kimai2:apache` image listens on 8001, not 80.
 
 ### Authelia (forward auth / 2FA)
 
 Single container (`authelia`), file backend, SQLite storage — no database or
-Redis. Config lives in `authelia/` (deployed to `/opt/mediaserver/authelia/`):
+Redis. Config lives in `stacks/mediaserver/authelia/` (deployed to `/opt/mediaserver/authelia/`):
 
 - `configuration.yml` — placeholders `YOUR_AUTHELIA_JWT_SECRET`,
   `YOUR_AUTHELIA_SESSION_SECRET`, `YOUR_AUTHELIA_STORAGE_ENCRYPTION_KEY`.
@@ -273,7 +273,7 @@ Key invariants:
 - `server.address: 'tcp://:9091/authelia'` — the `/authelia` path prefix is
   **required** by SWAG's stock `authelia-server.conf`/`authelia-location.conf`
   snippets. The portal URL is `https://authelia.jstarr.me/authelia/` (note the
-  subfolder); `swag/proxy-confs/authelia.subdomain.conf` serves that host.
+  subfolder); `stacks/mediaserver/swag/nginx/proxy-confs/authelia.subdomain.conf` serves that host.
 - Policy is `two_factor` (TOTP or WebAuthn/passkey). Enrollment and
   password-reset codes are emailed via Fastmail SMTP from
   `authelia@jstarr.me` to the user's `email` in `users_database.yml`. The
@@ -319,11 +319,11 @@ Key invariants:
 
 Omnibus image (web UI + InfluxDB + collector in one container) at
 `scrutiny.jstarr.me`, behind Authelia. Observability only — smartd stays the
-thermal actor (`etc/smartd.conf`); Scrutiny is the historian/alerter.
+thermal actor (`host/etc/smartd.conf`); Scrutiny is the historian/alerter.
 
 - Monitors the same drives as smartd: the `devices:` list in the compose file
   maps each `/dev/disk/by-id` name to a fixed container-side node. **Keep this
-  list in sync with `etc/smartd.conf`** when drives are swapped.
+  list in sync with `host/etc/smartd.conf`** when drives are swapped.
 - Needs `SYS_RAWIO` (SATA SMART) + `SYS_ADMIN` (NVMe) and `/run/udev:ro`
   (drive identity by WWN, so sdX shuffles don't corrupt history).
 - Docker resolves the by-id symlinks at container start, so after a DAS power
@@ -394,7 +394,7 @@ workstation, github.com/jonkensta/radioambulante-study); episodes are built ther
 - Audio files carry a content hash in their name and are cached privately for
   30 days; `index.html` and `data/` are `no-cache`.
 - The icons and `manifest.webmanifest` **bypass Authelia** in
-  `swag/proxy-confs/radioambulante.subdomain.conf`: browsers fetch the manifest
+  `stacks/mediaserver/swag/nginx/proxy-confs/radioambulante.subdomain.conf`: browsers fetch the manifest
   without cookies, so behind auth, home-screen shortcuts get a blank icon.
 
 ### Austin Calendar (events calendar with Claude picks)
@@ -415,7 +415,7 @@ fast-forwards the clone and rebuilds.
   `env_file`: the Anthropic, OMDb and Fastmail keys, plus `ICS_TOKEN`.
   None of them are in this repo.
 - `/cal/<ICS_TOKEN>.ics` (the picks feed) **bypasses Authelia** in
-  `swag/proxy-confs/calendar.subdomain.conf`, because calendar clients can't
+  `stacks/mediaserver/swag/nginx/proxy-confs/calendar.subdomain.conf`, because calendar clients can't
   follow a forward-auth redirect. The token is the credential, as with
   healthchecks' `/ping/`. The location regex matches only that path.
 - Manual refresh: `docker exec austin-calendar node dist/cli.js`.
@@ -434,7 +434,7 @@ removed in 26.x) and there is a built-in MCP server at `/mcp`.
 - `MEMOS_INSTANCE_URL=https://notes.jstarr.me`. Trusted proxies default to
   the private ranges, so SWAG's forwarding headers are honoured.
 - **No forward auth.** Authelia is Memos' login instead: OIDC client
-  `memos` in `authelia/configuration.yml` (policy `admins_two_factor`), set
+  `memos` in `stacks/mediaserver/authelia/configuration.yml` (policy `admins_two_factor`), set
   up in Memos as the identity provider "Authelia" with `sub` as the
   identifier. In Memos settings, registration and password login are both
   disabled, so SSO is the only way to sign in. Phone apps, scripts and MCP
@@ -511,15 +511,15 @@ cd /opt/mediaserver && docker compose logs -f [service_name]
 
 ```bash
 # After modifying systemd service files
-sudo cp systemd/*.service /etc/systemd/system/
+sudo cp host/etc/systemd/system/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl restart <service_name>
 
 # After modifying the smartd thermal config (safe while the DAS is up;
 # restarting smartd never touches the mounts)
-sudo install -m755 bin/das-thermal-shutdown /usr/local/bin/das-thermal-shutdown
-sudo install -m644 etc/smartd.conf /etc/smartd.conf
-sudo install -m644 etc/conf.d/smartd /etc/conf.d/smartd
+sudo install -m755 host/usr/local/bin/das-thermal-shutdown /usr/local/bin/das-thermal-shutdown
+sudo install -m644 host/etc/smartd.conf /etc/smartd.conf
+sudo install -m644 host/etc/conf.d/smartd /etc/conf.d/smartd
 sudo systemctl restart smartd.service
 # mount-das.service also gained an ExecStartPost smartd reload — deploy it with
 # daemon-reload only; do NOT restart mount-das (that power-cycles the DAS).

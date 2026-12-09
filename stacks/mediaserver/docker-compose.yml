@@ -299,11 +299,11 @@ services:
       - ./scrutiny/config:/opt/scrutiny/config
       - ./scrutiny/influxdb:/opt/scrutiny/influxdb
       - /run/udev:/run/udev:ro
-    # Same drives as etc/smartd.conf, by stable /dev/disk/by-id names mapped to
+    # Same drives as /etc/smartd.conf, by stable /dev/disk/by-id names mapped to
     # fixed container-side nodes. Docker resolves the symlinks at container
     # start, so after a DAS power cycle the container must be restarted to
     # pick up re-enumerated devices - mount-das.service does this in
-    # ExecStartPost (see systemd/mount-das.service).
+    # ExecStartPost (see /etc/systemd/system/mount-das.service).
     devices:
       - /dev/disk/by-id/nvme-CT500P3PSSD8_2301E6992FAF:/dev/nvme0n1
       - /dev/disk/by-id/ata-ST4000LM024-2AN17V_WCK0NYK4:/dev/sda
@@ -562,7 +562,7 @@ services:
       - mediaserver
 
 networks:
-  # Shared with docker-compose.pihole.yml, so it is created out-of-band:
+  # Shared with /opt/pihole/docker-compose.yml, so it is created out-of-band:
   #   docker network create mediaserver
   mediaserver:
     external: true

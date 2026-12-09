@@ -1,5 +1,5 @@
 #!/bin/sh
-# smartd -M exec hook for the DAS drives (see etc/smartd.conf).
+# smartd -M exec hook for the DAS drives (see /etc/smartd.conf).
 #
 # On a Temperature warning (a drive reached the -W critical threshold, 60C)
 # this stops mount-das.service. systemd stops the dependents first

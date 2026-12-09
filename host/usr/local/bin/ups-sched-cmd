@@ -1,5 +1,5 @@
 #!/bin/sh
-# upssched CMDSCRIPT (etc/nut/upssched.conf). Runs as the nut user.
+# upssched CMDSCRIPT (/etc/nut/upssched.conf). Runs as the nut user.
 case "$1" in
     onbatt-shutdown)
         logger -t ups-sched-cmd "on battery for 5 minutes: forcing shutdown"
