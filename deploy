@@ -63,6 +63,7 @@ SMARTD_FILES = {"/etc/smartd.conf", "/etc/conf.d/smartd",
 NUT_DIR = "/etc/nut"
 AUTHELIA_CONFIG = "/opt/mediaserver/authelia/configuration.yml"
 MEDIA_COMPOSE = "/opt/mediaserver/docker-compose.yml"
+PIHOLE_COMPOSE = "/opt/pihole/docker-compose.yml"
 CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
 SCRUTINY_CONFIG = "/opt/mediaserver/scrutiny/config/collector.yaml"
 # Secrets the old hand-edited files may hold that are not in a .env file.
@@ -119,6 +120,11 @@ def check_allowed(argv):
     args = [str(a) for a in argv]
     if args[:1] == ["sudo"]:
         args = args[1:]
+        # Only -n (never prompt) and -v (prompt now, cache the credential).
+        while args and args[0].startswith("-"):
+            if args[0] not in ("-n", "-v"):
+                raise Refused(f"refusing to run: {shlex.join(argv)}")
+            args = args[1:]
     if not args:
         return
     prog = os.path.basename(args[0])
@@ -844,6 +850,13 @@ class Deploy:
             return 0
         preflight(self.host, todo)
         validate(self.host, todo, self.red)
+        if self.needs_sudo(todo):
+            # Ask for the password now, before any live file changes, rather
+            # than halfway through (or fail here if there is no terminal).
+            say("sudo is needed for host/ files or follow-ups:")
+            if run(["sudo", "-v"]).returncode:
+                raise Fail("sudo -v failed (no terminal to ask for the "
+                           "password on?); nothing was installed")
 
         confs = [e for e in todo if e.target.startswith(PROXY_CONFS + "/")]
         if confs:
@@ -969,11 +982,25 @@ class Deploy:
             say(f"note: no follow-up action is defined for {t}")
         self.copy_into_containers()
 
+    def needs_sudo(self, todo):
+        return any(e.kind == "host" for e in todo) or (self.actions and any(
+            e.target in (MEDIA_COMPOSE, PIHOLE_COMPOSE, AUTHELIA_CONFIG)
+            for e in todo))
+
     def reload_mediaserver(self):
         argv = ["sudo", "systemctl", "reload", "mediaserver.service"]
         if not self.actions:
             return self.act(argv, "mediaserver compose file changed; only "
                             "with the pool mounted and no drain-branch run")
+        # Any password prompt comes before the checks, and the reload itself
+        # never waits on one (-n): a drain-branch run that starts during a
+        # prompt must not find its containers brought back up.
+        if run(["sudo", "-v"]).returncode:
+            self.pending.append("sudo -v failed, so mediaserver.service was "
+                                "not reloaded; run deploy again from a "
+                                "terminal")
+            return False
+        argv = ["sudo", "-n", "systemctl", "reload", "mediaserver.service"]
         why = mediaserver_reload_blockers(self.host)
         if why:
             self.pending.append(

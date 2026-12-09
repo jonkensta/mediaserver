@@ -71,6 +71,10 @@ def next_result(fname):
 
 
 if name == "sudo":
+    if args[:1] == ["-v"]:
+        sys.exit(1 if (state / "sudo-v-fail").exists() else 0)
+    if args[:1] == ["-n"]:
+        args = args[1:]
     fail = state / "sudo-install-fail"
     if args[0] == "install" and fail.exists() and \
             args[-1].endswith("/" + fail.read_text().strip()):
@@ -198,6 +202,10 @@ def classify(call):
         return None  # the sudo call itself is already counted
     prog, args = argv[0], argv[1:]
     if prog == "sudo":
+        if args[0] == "-v":
+            return None
+        if args[0] == "-n":
+            args = args[1:]
         if args[0] == "install":
             return "install " + args[-1].split("/root/", 1)[1]
         return "sudo " + " ".join(args)
@@ -231,7 +239,9 @@ def assert_never_touches_das_chain(calls):
         argv = call["argv"]
         if argv[0] == "sudo":
             argv = argv[1:]
-        if argv[0] != "systemctl":
+            while argv and argv[0].startswith("-"):
+                argv = argv[1:]
+        if not argv or argv[0] != "systemctl":
             continue
         words = [a for a in argv[1:] if not a.startswith("-")]
         for unit in words[1:]:
@@ -1032,6 +1042,37 @@ def test_authelia_not_restarted_when_compose_install_did_not_happen(
     assert world.effects(calls) == []
 
 
+def test_sudo_is_primed_before_anything_is_written(synced):
+    synced.drift("/etc/smartd.conf")
+    synced.drift(CONF)
+    (synced.state / "sudo-v-fail").touch()
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "nothing was installed" in out
+    assert synced.effects(calls) == []
+    assert synced.installed(CONF).read_bytes().endswith(b"# drift\n")
+
+
+def test_no_sudo_prompt_for_changes_that_need_none(synced):
+    synced.drift(CONF)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert not any(c["argv"][0] == "sudo" for c in calls)
+
+
+def test_reload_checks_run_after_the_prompt_and_reload_never_prompts(synced):
+    synced.drift(COMPOSE)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    argvs = [c["argv"] for c in calls if not c["via_sudo"]]
+    reload = argvs.index(["sudo", "-n", "systemctl", "reload",
+                          "mediaserver.service"])
+    last_prompt = max(i for i, a in enumerate(argvs) if a == ["sudo", "-v"])
+    checks = [i for i, a in enumerate(argvs)
+              if a[0] == "mountpoint" or a[-1] == "drain-branch.service"]
+    assert checks and last_prompt < min(checks) and max(checks) < reload
+
+
 def test_mediaserver_reload_then_authelia_restart(synced):
     synced.drift(COMPOSE)
     synced.drift("/opt/mediaserver/authelia/configuration.yml")
@@ -1128,6 +1169,9 @@ def test_proxy_confs_wait_for_swag(synced):
     ["docker", "restart", "deluge"],
     ["docker", "stop", "jellyfin"],
     ["docker", "start", "authelia"],
+    ["sudo", "-n", "systemctl", "restart", "mount-das.service"],
+    ["sudo", "-u", "root", "systemctl", "stop", "mergerfs"],
+    ["sudo", "-s"],
 ])
 def test_runner_refuses(argv):
     with pytest.raises(deploy.Refused):
@@ -1148,6 +1192,8 @@ def test_runner_refuses(argv):
     ["docker", "compose", "-f", "x", "run", "--rm", "authelia"],
     ["docker", "exec", "swag", "nginx", "-t"],
     ["sudo", "install", "-m", "0644", "a", "b"],
+    ["sudo", "-v"],
+    ["sudo", "-n", "systemctl", "reload", "mediaserver.service"],
 ])
 def test_runner_allows(argv):
     deploy.check_allowed(argv)
