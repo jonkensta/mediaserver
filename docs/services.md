@@ -7,9 +7,21 @@ as `/opt/mediaserver/docker-compose.yml`) and `stacks/pihole/docker-compose.yml`
 and Authelia in general see [network.md](network.md); for secrets and
 deploying see [deploy.md](deploy.md).
 
-Common to the media stack: containers run as PUID/PGID 1012 (`media`) unless
-noted, use `restart: on-failure`, and are started only by
-`mediaserver.service` (see [storage.md](storage.md#3-mediaserverservice-the-docker-stack)).
+Common to the media stack: containers are started only by
+`mediaserver.service` (see [storage.md](storage.md#3-mediaserverservice-the-docker-stack))
+and use `restart: on-failure`, **except FoundryVTT, which has no restart
+policy**: after a crash it stays down until the stack is next started or
+reloaded. Who they run as varies, which matters for who may write their
+state directories:
+
+- `media` (1012): the linuxserver images through PUID/PGID (the \*arrs,
+  deluge, gluetun, jellyfin, heimdall, endlessh, healthchecks, swag), and
+  `user: 1012:1012` for authelia, foundryvtt and cloudflare-ddns;
+- `1000:1000` (jstarr): whisker, austin-calendar, piano-trainer, health,
+  health-collector, and memos (`MEMOS_UID`/`MEMOS_GID`);
+- the image's own user: kimai-db (MySQL's `mysql`), kimai, scrutiny (root,
+  for raw disk access), bookportal (nobody), radioambulante, ibp and
+  ibp-backend.
 "Behind Authelia" means the proxy conf includes the Authelia snippets.
 
 Several apps are built from separate repos and deployed by those repos' own

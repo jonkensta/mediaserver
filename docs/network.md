@@ -6,11 +6,13 @@ per-service details (which paths bypass auth and why) are in
 
 ## Docker networks
 
-- **`mediaserver`**: the backend. Every application container, plus
-  `pihole` from the other compose file. It is declared `external`, because
-  two compose projects (`/opt/mediaserver` and `/opt/pihole`) share it, so it
-  must exist before either starts: `mediaserver.service` creates it in
-  `ExecStartPre` if missing, and a fresh host creates it once by hand (see
+- **`mediaserver`**: the backend. Every application container except
+  `endlessh`, `kimai-db` and `deluge` (below), plus `pihole` from the other
+  compose file. It is declared `external`, because two compose projects
+  (`/opt/mediaserver` and `/opt/pihole`) share it, so it must exist before
+  either starts: `mediaserver.service`'s `ExecStartPre` runs
+  `docker network create mediaserver` on every start and ignores the error
+  when it already exists, and a fresh host creates it once by hand (see
   the [README](../README.md)).
 - **`frontend`**: the internet-facing tier, `swag` and `endlessh`. Managed
   by compose itself.
@@ -25,8 +27,11 @@ reach Deluge's RPC port, the \*arr APIs, or Gluetun's control server.
 This limits blast radius but is **not** authentication: any proxy conf
 without auth still publishes that admin UI to the internet.
 
-Containers that are not in host network mode reach each other by Docker
-DNS, using the container name as the host name.
+Containers that share a network reach each other by Docker DNS, using the
+container name as the host name. Two exceptions: `deluge` has no network of
+its own (it lives in gluetun's network namespace, below), so it is reached
+as `gluetun`; and `kimai-db` is only on `kimai`, so only `kimai` can
+resolve it.
 
 ## VPN routing for Deluge
 

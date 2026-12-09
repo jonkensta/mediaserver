@@ -131,11 +131,13 @@ and 2026-10-13 (3 tries). The retry loop above absorbs this.
   depend on them), so **do not start, stop or restart
   `mediaserver.service` during a drain window or while a drain flag
   exists**: a restart brings every container back.
-- All media services run as PUID/PGID 1012, the `media` user.
+- The containers that mount the pool run as PUID/PGID 1012, the `media`
+  user; the rest vary (see [services.md](services.md)).
 
 ### Only this unit may start the media containers
 
-The containers use `restart: on-failure`, never `unless-stopped` or `always`.
+The containers use `restart: on-failure` (FoundryVTT has no restart
+policy at all), never `unless-stopped` or `always`.
 dockerd restores those at daemon start whether or not mergerfs is up, which
 is how a failed DAS mount ends with Deluge writing into the root filesystem.
 `on-failure` still restarts a crashed container while dockerd runs, but does
