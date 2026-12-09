@@ -623,6 +623,36 @@ def test_mask_secret_lines_keeps_repo_lines_and_refs():
                    "  token: '<secret:/f>'\n  token2: <value not shown>\n")
 
 
+def test_mask_secret_lines_follows_values_over_several_lines():
+    repo = "e:\n  - TZ=x\n  - A=${A}\n"
+    installed = (
+        "e:\n"
+        # compose 5.8 reads each of these as one value; the second line of a
+        # quoted one may sit at any indentation.
+        '  password: "oldpw-a\n  SEKRIT93-b"\n'
+        "  - \"PASSWORD=old-a\n  - SEKRIT94\"\n"
+        "  token: 'it''s\n'' SEKRIT95'\n"
+        "  pass: plain-a\n    SEKRIT96-b\n"
+        "  user: don 't\n"
+        "  - TZ=x\n")
+    got = deploy.mask_secret_lines(installed, repo, set())
+    assert "SEKRIT" not in got
+    assert got.endswith("  user: <value not shown>\n  - TZ=x\n")
+
+
+def test_diff_hides_a_rotated_password_split_over_lines(synced):
+    text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
+    ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")
+    line = next(x for x in text.splitlines() if ref in x)
+    indent = line[:len(line) - len(line.lstrip())]
+    synced.installed("/opt/pihole/docker-compose.yml").write_text(text.replace(
+        line, f'{indent}- "FTLCONF_webserver_api_password=old-a\n'
+              f'{indent}  SEKRIT97-b"'))
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert MARK not in out
+
+
 def test_diff_withheld_when_env_missing(synced):
     text = synced.repo_bytes("stacks/pihole/docker-compose.yml").decode()
     ref = deploy.compose_ref("pihole", "PIHOLE_PASSWORD")

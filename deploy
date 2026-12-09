@@ -360,6 +360,38 @@ def _normal(line):
     return s
 
 
+def _open_quote(text, quote=None):
+    """The YAML quote (' or ") still open at the end of text, which starts
+    inside quote (None: outside). A quote opens a scalar only where a value
+    starts: at the start of the line, or after ": ", "- ", "? ", "[", "{" or
+    "," (a quote inside a plain value is just a character)."""
+    i, prev, last = 0, " ", None
+    while i < len(text):
+        c = text[i]
+        if quote == '"':
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+        elif quote == "'":
+            if c == "'" and text[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            if c == "'":
+                quote = None
+        elif c == "#" and prev in " \t":
+            break
+        elif c in "'\"" and (last in (None, "[", "{", ",") or
+                             (last in ":-?" and prev in " \t")):
+            quote = c
+        if not c.isspace():
+            last = c
+        prev = c
+        i += 1
+    return quote
+
+
 def mask_secret_lines(installed, repo, refs):
     """Hide values in installed text that no .env or secret file accounts for.
 
@@ -368,25 +400,43 @@ def mask_secret_lines(installed, repo, refs):
     a secret file would print. So every line of the installed file that sets
     a credential-like key is shown only if it matches a line of the (public)
     repo file, or if its value is nothing but masked references. Otherwise
-    the value after the key is replaced, and so is the body of a block
-    scalar (key: |) that follows it.
+    the value after the key is replaced.
+
+    A value can run on over later lines: a quoted scalar until its closing
+    quote (compose accepts those lines at any indentation), and a plain or
+    block scalar (key: |) over the lines indented deeper than its key. Those
+    lines are masked too, unless one matches a line of the repo file.
     """
     known = {_normal(line) for line in repo.splitlines()}
-    out, block = [], None
+    out, cont = [], None   # cont: ("quote", ' or ") or ("indent", column)
     for line in installed.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         indent = len(body) - len(body.lstrip())
-        if block is not None:
-            if not body.strip() or indent > block:
-                out.append(" " * indent + MASK + line[len(body):] if body.strip()
-                           else line)
+        if cont is not None:
+            kind, arg = cont
+            if kind == "quote":
+                quote = _open_quote(body, arg)
+                cont = ("quote", quote) if quote else None
+            elif body.strip() and indent <= arg:
+                cont = None
+            if cont is not None or kind == "quote":
+                shown = not body.strip() or _normal(body) in known
+                out.append(line if shown else
+                           " " * indent + MASK + line[len(body):])
                 continue
-            block = None
         m = SECRET_KEY.search(body)
-        if not m or _normal(body) in known:
+        if not m:
             out.append(line)
             continue
         value = body[m.end():]
+        quote = _open_quote(body)
+        if quote:
+            cont = ("quote", quote)
+        elif re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip():
+            cont = ("indent", indent)
+        if _normal(body) in known:
+            out.append(line)
+            continue
         rest = value
         for ref in refs:
             rest = rest.replace(ref, "")
@@ -396,8 +446,6 @@ def mask_secret_lines(installed, repo, refs):
         if not value.strip():
             out.append(line)  # a mapping key with its value on later lines
             continue
-        if value.strip()[:1] in "|>":
-            block = indent
         out.append(body[:m.end()] + " " + MASK + line[len(body):])
     return "".join(out)
 
