@@ -700,6 +700,36 @@ def test_invalid_compose_stops_and_masks_its_output(synced):
     assert synced.installed(CONF).read_bytes().endswith(b"# drift\n")
 
 
+def test_compose_errors_mask_service_env_files(synced):
+    synced.drift(COMPOSE)
+    (synced.root / "opt/mediaserver/austin-calendar/.env").write_text(
+        "ANTHROPIC_API_KEY='sk-SEKRIT30'\n")
+    (synced.state / "compose-config-fail").write_text(
+        "error: bad value sk-SEKRIT30 in env file\n")
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert MARK not in out
+    assert "/opt/mediaserver/austin-calendar/.env:ANTHROPIC_API_KEY" in out
+
+
+def test_compose_errors_hidden_when_an_env_file_cannot_be_parsed(synced):
+    synced.drift(COMPOSE)
+    (synced.root / "opt/mediaserver/health/.env").write_text(
+        "TOKEN='SEKRIT31 unterminated\n")
+    (synced.state / "compose-config-fail").write_text(
+        "line 1: unterminated quoted value 'SEKRIT31 unterminated\n")
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert MARK not in out
+    assert "its output is not shown: cannot parse TOKEN in " \
+        "/opt/mediaserver/health/.env" in out
+
+
+def test_service_env_files_are_found():
+    assert deploy.service_env_files("mediaserver") == [
+        "/opt/mediaserver/austin-calendar/.env", "/opt/mediaserver/health/.env"]
+
+
 def test_compose_validation_uses_server_env_and_project_dir(synced):
     synced.drift(COMPOSE)
     rc, out, calls = synced.run()

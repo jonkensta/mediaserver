@@ -267,6 +267,11 @@ class Redactor:
     def reason(self, stack):
         return self.withheld.get("*") or self.withheld.get(stack)
 
+    def output_reason(self, stack):
+        """Why command output about stack (e.g. compose's errors, which
+        quote values from any env file) must not be printed."""
+        return self.reason(stack) or self.withheld.get(stack + " output")
+
     def refs(self):
         return set(self.secrets.values())
 
@@ -365,8 +370,46 @@ def compose_ref(stack, name):
     return m.group(0) if m else "${" + name + "}"
 
 
+def service_env_files(stack):
+    """The env_file paths the repo's compose file names, made absolute."""
+    path = REPO / "stacks" / stack / "docker-compose.yml"
+    lines = path.read_text().splitlines() if path.exists() else []
+    found = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*)env_file:\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        if m[2]:
+            found.append(m[2])
+            continue
+        for item in lines[i + 1:]:
+            n = re.match(r"^(\s*)-\s*(?:path:\s*)?(.*?)\s*$", item)
+            if not n or len(n[1]) <= len(m[1]):
+                break
+            found.append(n[2])
+    base = STACKS[stack]
+    return [os.path.normpath(os.path.join(base, f.strip("'\""))) for f in found]
+
+
 def build_redactor(host):
     red = Redactor()
+    for stack in STACKS:
+        # Service env files: compose quotes their values in its errors.
+        for env in service_env_files(stack):
+            try:
+                text = host.path(env).read_text(errors="replace")
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                red.block(stack + " output", f"cannot read {env} to mask its "
+                          f"values ({e.strerror})")
+                continue
+            for name, raw, value in parse_dotenv(text):
+                if value is None:
+                    red.block(stack + " output", f"cannot parse {name} in {env}, "
+                              "so it cannot be masked")
+                red.add(value, f"<{env}:{name}>")
+                red.add(raw, f"<{env}:{name}>")
     for stack, base in STACKS.items():
         env = base + "/.env"
         try:
@@ -752,7 +795,10 @@ def compose_cmd(host, stack, *args):
 
 def run_validation(argv, stack, red, failure):
     proc = run(argv, capture="text", env=compose_env(stack))
-    if proc.stdout.strip():
+    why = red.output_reason(stack)
+    if proc.stdout.strip() and why:
+        say(f"(its output is not shown: {why})")
+    elif proc.stdout.strip():
         say(red(proc.stdout.rstrip()))
     if proc.returncode:
         raise Fail(f"{failure}; nothing was installed")
