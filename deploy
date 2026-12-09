@@ -215,21 +215,35 @@ def git(*args):
 # secret files) is replaced before any diff or command output is printed.
 
 
+DOTENV_LINE = re.compile(r"([^=:]*)[=:](.*)")
+DOTENV_NAME = re.compile(r"[A-Za-z0-9_.\-\[\]]+")
+
+
 def parse_dotenv(text):
     """Yield (name, raw, value) per assignment, following compose's rules:
-    'single' is literal, "double" takes backslash escapes, unquoted ends at
-    " #". value is None when a quote is not closed on the line."""
+    KEY=value or KEY: value, 'single' is literal, "double" takes backslash
+    escapes, unquoted ends at " #". value is None when it cannot be read: a
+    quote not closed on the line (compose lets it run on), or a line that is
+    no assignment compose accepts (its error would quote the line). name is
+    then None too when the line has no usable name."""
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         if line.startswith("export "):
             line = line[len("export "):].lstrip()
-        key, sep, raw = line.partition("=")
-        if not sep:
+        m = DOTENV_LINE.fullmatch(line)
+        if not m:
+            # A bare NAME is taken from the environment; anything else is an
+            # error that quotes the line.
+            if not DOTENV_NAME.fullmatch(line):
+                yield None, line, None
             continue
-        raw = raw.strip()
-        yield key.strip(), raw, _dotenv_value(raw)
+        key, raw = m[1].strip(), m[2].strip()
+        if not DOTENV_NAME.fullmatch(key):
+            yield None, line, None
+            continue
+        yield key, raw, _dotenv_value(raw)
 
 
 def _single_quoted(raw):
@@ -432,10 +446,12 @@ def build_redactor(host):
                 continue
             for name, raw, value in parse_dotenv(text):
                 if value is None:
-                    red.block(stack + " output", f"cannot parse {name} in {env}, "
-                              "so it cannot be masked")
-                red.add(value, f"<{env}:{name}>")
-                red.add(raw, f"<{env}:{name}>")
+                    red.block(stack + " output", f"cannot parse "
+                              f"{name or 'a line'} in {env}, so it cannot "
+                              "be masked")
+                ref = f"<{env}:{name or 'line'}>"
+                red.add(value, ref)
+                red.add(raw, ref)
     for stack, base in STACKS.items():
         env = base + "/.env"
         try:
@@ -448,10 +464,10 @@ def build_redactor(host):
             red.block("*", f"cannot read {env} to mask secrets ({e.strerror})")
             continue
         for name, raw, value in parse_dotenv(text):
-            ref = compose_ref(stack, name)
+            ref = compose_ref(stack, name) if name else f"<{env}>"
             if value is None:
-                red.block("*", f"cannot parse {name} in {env} (a multi-line "
-                               "value?), so it cannot be masked")
+                red.block("*", f"cannot parse {name or 'a line'} in {env} (a "
+                               "multi-line value?), so it cannot be masked")
             red.add(value, ref)
             red.add(raw, ref)
     paths = list(SECRET_FILES)

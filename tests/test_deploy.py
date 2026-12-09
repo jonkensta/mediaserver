@@ -1464,6 +1464,27 @@ def test_parse_dotenv_follows_compose_quoting():
                    "D": None, "E": "a'b", "F": "x\\\\", "G": None}
 
 
+def test_parse_dotenv_reads_colon_assignments_and_flags_bad_lines():
+    # compose 5.8 accepts KEY: value, and quotes a bad line in its error.
+    text = "A: 'colon v'\nexport B : x=y\nINHERITED\nnot a name!\nC!D=1\n"
+    got = list(deploy.parse_dotenv(text))
+    assert [(k, v) for k, _, v in got] == [
+        ("A", "colon v"), ("B", "x=y"), (None, None), (None, None)]
+
+
+def test_compose_errors_hidden_for_an_unterminated_colon_assignment(synced):
+    synced.drift(COMPOSE)
+    (synced.root / "opt/mediaserver/austin-calendar/.env").write_text(
+        "TOKEN: 'SEKRIT32 unterminated\n")
+    (synced.state / "compose-config-fail").write_text(
+        "line 2: unterminated quoted value 'SEKRIT32 unterminated\n")
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert MARK not in out
+    assert "its output is not shown: cannot parse TOKEN in " \
+        "/opt/mediaserver/austin-calendar/.env" in out
+
+
 # --------------------------------------------------------------------------
 # Local and remote invocation.
 
