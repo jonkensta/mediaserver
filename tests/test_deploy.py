@@ -105,6 +105,8 @@ if name == "systemctl":
         # compose up -d recreates containers whose definition changed.
         p = state / "compose-hash"
         (state / "container-hash").write_text(p.read_text() if p.exists() else "h1")
+        if (state / "reload-recreates-deluge").exists():
+            shutil.rmtree(state / "containers" / "deluge", ignore_errors=True)
     sys.exit(0 if ok else 1)
 
 if name == "mountpoint":
@@ -115,6 +117,10 @@ if name == "mountpoint":
 if name == "docker":
     sub = args[0]
     if sub == "inspect":
+        if (state / "docker-denied").exists():
+            sys.stderr.write("permission denied while trying to connect to "
+                             "the Docker daemon socket\n")
+            sys.exit(1)
         if (state / "running" / args[-1]).exists():
             if "config-hash" in " ".join(args):
                 p = state / "container-hash"
@@ -908,6 +914,25 @@ def test_deluge_scripts_copied_only_when_different(synced):
     assert rc == 0, out
     assert synced.effects(calls) == [f"cp deluge:{DELUGE}"]
     assert p.read_bytes() == synced.repo_bytes("containers/deluge" + DELUGE)
+
+
+def test_deluge_scripts_recopied_when_the_reload_recreates_it(synced):
+    (synced.state / "reload-recreates-deluge").touch()
+    synced.drift(COMPOSE)
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    effects = synced.effects(calls)
+    assert effects[effects.index("sudo systemctl reload mediaserver.service")
+                   + 1:] == [f"cp deluge:{n}" for n in sorted(
+                       "/usr/local/bin/" + p.name for p in
+                       (synced.repo / "containers/deluge/usr/local/bin").iterdir())]
+
+
+def test_docker_errors_are_not_taken_for_a_stopped_container(synced):
+    (synced.state / "docker-denied").touch()
+    rc, out, _ = synced.run("--diff")
+    assert rc == 1
+    assert "docker inspect deluge failed: permission denied" in out
 
 
 def test_deluge_not_running_is_reported(synced):

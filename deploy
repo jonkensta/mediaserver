@@ -571,8 +571,13 @@ def container_running(name):
             _running[name] = False
             return False
         proc = run(["docker", "inspect", "-f", "{{.State.Running}}", name],
-                   capture="stdout")
-        _running[name] = proc.returncode == 0 and proc.stdout.strip() == "true"
+                   capture="text")
+        out = proc.stdout.strip()
+        if proc.returncode and not re.search(r"(?i)no such (object|container)",
+                                             out):
+            # Not "it does not exist": e.g. no permission on the socket.
+            raise Fail(f"docker inspect {name} failed: {out}")
+        _running[name] = proc.returncode == 0 and out == "true"
     return _running[name]
 
 
@@ -967,6 +972,7 @@ class Deploy:
         self.skipped = []   # follow-ups not run because of --no-actions
         self.changed = set()
         self.leftovers = set()
+        self.reloaded = None
 
     def backup(self, e):
         if e.status == "changed":
@@ -1128,6 +1134,7 @@ class Deploy:
         reloaded = None
         if MEDIA_COMPOSE in changed:
             reloaded = self.reload_mediaserver()
+            self.reloaded = reloaded
         if AUTHELIA_CONFIG in changed:
             self.apply_authelia(reloaded)
         if SCRUTINY_CONFIG in changed:
@@ -1212,7 +1219,7 @@ class Deploy:
                                                            MEDIA_COMPOSE):
                 say("authelia's container predates the installed compose "
                     "file; reloading mediaserver.service to recreate it")
-                reloaded = self.reload_mediaserver()
+                reloaded = self.reloaded = self.reload_mediaserver()
                 if reloaded is None:  # --no-actions
                     self.skipped.append("docker restart authelia   # after "
                                         "the reload; configuration.yml changed")
@@ -1235,6 +1242,17 @@ class Deploy:
         self.act(["docker", "restart", name], why)
 
     def copy_into_containers(self):
+        if self.reloaded:
+            # The reload may have recreated a container from its image,
+            # without the scripts copied into the old one: look again.
+            _running.clear()
+            try:
+                compare(self.host, [e for e in self.entries
+                                    if e.kind == "container"])
+            except Fail as err:
+                self.pending.append(f"could not re-check the container "
+                                    f"scripts after the reload: {err}")
+                return
         for e in self.entries:
             if e.kind != "container":
                 continue
