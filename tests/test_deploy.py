@@ -1154,16 +1154,29 @@ def test_stale_authelia_is_recreated_by_a_reload_not_restarted(synced):
         "restart authelia"]
 
 
-def test_stale_authelia_left_alone_when_reload_is_blocked(synced):
+def test_stale_authelia_keeps_its_yaml_when_reload_is_blocked(synced):
+    # Installed, the new YAML would meet the old container's environment as
+    # soon as on-failure restarted it.
     (synced.state / "container-hash").write_text("old")
     (synced.state / "units/drain-branch.service").write_text("active\n")
     synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    synced.drift(COMPOSE)
+    synced.drift(CONF)
     rc, out, calls = synced.run()
     assert rc == 1
     assert "drain-branch.service is active" in out
-    assert "authelia was NOT restarted" in out
-    assert "restart authelia" not in synced.effects(calls)
-    assert "docker restart authelia" in out
+    assert "/opt/mediaserver/authelia/configuration.yml and /opt/mediaserver/" \
+        "docker-compose.yml NOT installed" in out
+    for held in ("/opt/mediaserver/authelia/configuration.yml", COMPOSE):
+        assert synced.installed(held).read_bytes().endswith(b"# drift\n")
+    # The rest still goes in.
+    assert synced.effects(calls) == ["exec swag nginx -t",
+                                     "exec swag nginx -s reload"]
+    (synced.state / "units/drain-branch.service").write_text("inactive\n")
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls)[-2:] == [
+        "sudo systemctl reload mediaserver.service", "restart authelia"]
 
 
 def test_authelia_not_restarted_when_compose_install_did_not_happen(

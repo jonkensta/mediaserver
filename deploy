@@ -1140,6 +1140,7 @@ class Deploy:
                 for e in self.entries):
             say("Already in sync; nothing to do.")
             return 0
+        todo = self.hold_back_authelia(todo)
         preflight(self.host, todo)
         validate(self.host, todo, self.red)
         if self.needs_sudo(todo):
@@ -1190,6 +1191,31 @@ class Deploy:
                                     f"next run in {PENDING_FILE}: {err}")
         self.report()
         return 1 if self.pending else 0
+
+    def hold_back_authelia(self, todo):
+        """Leave a new configuration.yml (and the compose file) uninstalled
+        while the running authelia container predates the compose definition
+        it was validated with and mediaserver.service cannot be reloaded to
+        recreate it. Installed anyway, the YAML would wait in the bind mount
+        for the old container's next restart (on-failure restarts it after a
+        crash), which would then run it without the new *_FILE secrets."""
+        if not any(e.target == AUTHELIA_CONFIG and e.content_changed
+                   for e in todo):
+            return todo
+        if not container_running("authelia") or authelia_current(self.host):
+            return todo
+        why = mediaserver_reload_blockers(self.host)
+        if not why:
+            return todo
+        held = [e for e in todo if e.target in (AUTHELIA_CONFIG, MEDIA_COMPOSE)]
+        self.pending.append(
+            " and ".join(e.target for e in held) + " NOT installed: the "
+            "running authelia container was created from an older compose "
+            "definition than the one the new configuration.yml needs, and "
+            "mediaserver.service cannot be reloaded to recreate it because\n"
+            + "".join(f"    - {w}\n" for w in why)
+            + "  Run deploy again once that is resolved.")
+        return [e for e in todo if e not in held]
 
     def install_proxy_confs(self, confs):
         if not container_running("swag"):
