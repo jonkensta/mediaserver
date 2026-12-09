@@ -236,16 +236,27 @@ How it runs:
 - `Requisite=mergerfs.service`: a timer firing while the DAS is down (say,
   after a thermal shutdown) fails rather than powering it back on.
 
-Preconditions (all enforced by the script):
+Preconditions for `--execute` (all enforced by the script):
 
+- it runs as root, with `--window`, inside that window
+  (`drain-branch.service` passes both);
 - every source branch is NC and `category.create` is `mspmfs` in the live
-  mergerfs. At runtime:
+  mergerfs. The `branches` value replaces the whole list, so give every
+  branch, in the order `getfattr -n user.mergerfs.branches
+  /mnt/merged/.mergerfs` shows it, marking only the retiring one `NC`.
+  For example, to retire `/mnt/02` from today's pool:
 
   ```bash
-  setfattr -n user.mergerfs.branches \
-    -v '/mnt/00=RW:...:/mnt/03=NC:/mnt/05=RW' /mnt/merged/.mergerfs
-  setfattr -n user.mergerfs.category.create -v mspmfs /mnt/merged/.mergerfs
+  sudo setfattr -n user.mergerfs.branches \
+    -v '/mnt/00=RW:/mnt/01=RW:/mnt/02=NC:/mnt/05=RW' /mnt/merged/.mergerfs
+  sudo setfattr -n user.mergerfs.category.create -v mspmfs /mnt/merged/.mergerfs
   ```
+
+  (Runtime only: make the same change in `mergerfs.service` and deploy it,
+  or a restart of mergerfs undoes it.)
+- once its `--stop` containers are down, **no** running container may
+  bind-mount anything under `/mnt`: one that is not in the `--stop` list
+  (say a newly added service) makes the run abort. Add it to `--stop`.
 
 - Do not start, restart or reload `mediaserver.service` during the window.
   (A reload takes drain-branch's lock and fails while a run holds it; a
