@@ -149,8 +149,17 @@ def compose_env(compose_file, project_dir, env_file=None):
     return {name: svc.get("environment") or {} for name, svc in services.items()}
 
 
+def require_base():
+    """Fail, not skip: a skip would leave a green suite that never compared
+    the old files with the new ones."""
+    if old_text(OLD_FILES["opt/mediaserver/docker-compose.yml"]) is None:
+        raise AssertionError(f"commit {BASE} (the old hand-edited files) is not in this "
+                             "clone; fetch full history (git fetch --unshallow)")
+
+
 def build_tree(root, fake=FAKE, edit=None):
     """Write the fake deployed files under root. edit(rel, text) -> text."""
+    require_base()
     for rel, old in OLD_FILES.items():
         text = old_text(old)
         text = paste_authelia(text, fake) if rel.endswith("configuration.yml") \
@@ -174,8 +183,6 @@ def run_tool(root, *args, umask=None):
 
 
 @unittest.skipUnless(compose_works(), "docker compose is not available")
-@unittest.skipUnless(old_text(OLD_FILES["opt/mediaserver/docker-compose.yml"]),
-                     f"commit {BASE} is not in this clone")
 class MigrateSecretsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -280,8 +287,6 @@ class MigrateSecretsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(compose_works(), "docker compose is not available")
-@unittest.skipUnless(old_text(OLD_FILES["opt/mediaserver/docker-compose.yml"]),
-                     f"commit {BASE} is not in this clone")
 class MigrateSecretsRefusalTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
