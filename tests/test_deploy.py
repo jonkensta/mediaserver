@@ -165,7 +165,7 @@ deploy = load_deploy()
 
 
 def dotenv_quote(value):
-    if "'" not in value:
+    if "'" not in value and not value.endswith("\\"):
         return f"'{value}'"
     esc = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
     return f'"{esc}"'

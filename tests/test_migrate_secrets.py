@@ -361,6 +361,20 @@ class DotenvQuoteTests(unittest.TestCase):
             for k, v in names.items():
                 self.assertEqual(env[k].replace("$$", "$"), v)
 
+    @unittest.skipUnless(compose_works(), "docker compose is not available")
+    def test_trailing_backslashes_survive(self):
+        values = ["ends\\", "ends\\\\", "it's\\", "a\\b", "x\\\\\\"]
+        with tempfile.TemporaryDirectory() as tmp:
+            names = {f"V{i}": v for i, v in enumerate(values)}
+            Path(tmp, ".env").write_text(
+                "".join(f"{k}={migrate.dotenv_quote(v)}\n" for k, v in names.items()))
+            Path(tmp, "docker-compose.yml").write_text(
+                "services:\n  a:\n    image: busybox\n    environment:\n"
+                + "".join(f"      - {k}=${{{k}}}\n" for k in names))
+            env = compose_env(Path(tmp, "docker-compose.yml"), tmp)["a"]
+            for k, v in names.items():
+                self.assertEqual(env[k].replace("$$", "$"), v)
+
 
 if __name__ == "__main__":
     unittest.main()
