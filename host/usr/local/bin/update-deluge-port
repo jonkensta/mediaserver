@@ -1,13 +1,16 @@
 #!/bin/bash
 # Read the forwarded port from Gluetun and set it as Deluge's listen port.
 #
-# Credentials are never passed on the host command line (they would show up in
-# `ps` and shell history):
+# Credentials are never passed on this script's command line or the docker
+# command lines it runs (shell history, `ps`):
 #   - The Gluetun API key comes from $GLUETUN_API_KEY or $GLUETUN_API_KEY_FILE
-#     (default /etc/mediaserver/gluetun-api-key, mode 0600) and is piped in via
-#     stdin.
+#     (default /etc/mediaserver/gluetun-api-key, mode 0600, readable by
+#     whoever runs this) and is piped in via stdin.
 #   - The Deluge daemon password is read inside the container from /config/auth,
 #     the same way the deluge-* helper scripts do it.
+# Inside the containers they do become arguments (wget --header in gluetun,
+# deluge-console -P in deluge), and container processes are host processes:
+# for the second or so those run, `ps` on the host shows them.
 
 set -euo pipefail
 
@@ -16,14 +19,25 @@ DELUGE_CONTAINER="${DELUGE_CONTAINER:-deluge}"
 GLUETUN_API_KEY_FILE="${GLUETUN_API_KEY_FILE:-/etc/mediaserver/gluetun-api-key}"
 
 api_key="${GLUETUN_API_KEY:-}"
-if [ -z "$api_key" ] && [ -r "$GLUETUN_API_KEY_FILE" ]; then
-    api_key=$(tr -d '[:space:]' < "$GLUETUN_API_KEY_FILE")
+if [ -z "$api_key" ] && [ -e "$GLUETUN_API_KEY_FILE" ]; then
+    if ! [ -r "$GLUETUN_API_KEY_FILE" ]; then
+        echo "Error: cannot read $GLUETUN_API_KEY_FILE as $(id -un)." >&2
+        echo "Make it yours (sudo chown \"\$USER\" $GLUETUN_API_KEY_FILE)," \
+             "or set GLUETUN_API_KEY." >&2
+        exit 1
+    fi
+    # Only the surrounding whitespace (the trailing newline) is dropped: the
+    # key is the GLUETUN_API_KEY value in /opt/mediaserver/.env, which may
+    # hold spaces.
+    api_key=$(<"$GLUETUN_API_KEY_FILE")
+    api_key="${api_key#"${api_key%%[![:space:]]*}"}"
+    api_key="${api_key%"${api_key##*[![:space:]]}"}"
 fi
 
 if [ -z "$api_key" ]; then
     echo "Error: no Gluetun API key found." >&2
-    echo "Set GLUETUN_API_KEY, or write it to $GLUETUN_API_KEY_FILE:" >&2
-    echo "  sudo install -Dm600 /dev/stdin $GLUETUN_API_KEY_FILE <<< 'your-key'" >&2
+    echo "Set GLUETUN_API_KEY, or write it to $GLUETUN_API_KEY_FILE" \
+         "(see docs/operations.md, update-deluge-port)." >&2
     exit 1
 fi
 

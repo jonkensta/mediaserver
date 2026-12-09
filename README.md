@@ -130,10 +130,14 @@ Authelia refuses to start on any config error, so a mistake fails loudly.
   exist (empty is enough at first) before `./deploy` validates the compose
   file.
 - The Gluetun API key for `update-deluge-port` (the same value as
-  `GLUETUN_API_KEY`); paste it, then press Ctrl-D:
+  `GLUETUN_API_KEY`). The script runs as you, so the file is yours, mode
+  0600. The prompt does not echo the key, and it never lands on a command
+  line:
 
   ```bash
-  sudo install -Dm600 /dev/stdin /etc/mediaserver/gluetun-api-key
+  sudo -v
+  bash -c 'read -rsp "Gluetun API key: " key && printf "%s\n" "$key"' \
+    | sudo install -D -o "$USER" -m 600 /dev/stdin /etc/mediaserver/gluetun-api-key
   ```
 
 - `/etc/nut/upsmon.conf` with its additions (see

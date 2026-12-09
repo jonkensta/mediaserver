@@ -83,11 +83,19 @@ announcing a dead port.
 
 - The Gluetun API key comes from `$GLUETUN_API_KEY`, or the file named by
   `$GLUETUN_API_KEY_FILE` (default `/etc/mediaserver/gluetun-api-key`, mode
-  0600), and is piped in over stdin. It is the same value as
-  `GLUETUN_API_KEY` in `/opt/mediaserver/.env`.
+  0600, **owned by the user who runs the script**: it says so if it cannot
+  read the file). Only the whitespace around the key is dropped. It is the
+  same value as `GLUETUN_API_KEY` in `/opt/mediaserver/.env`; if you rotate
+  it, change both and recreate gluetun (see
+  [deploy.md](deploy.md#changing-a-secret)).
 - The Deluge daemon password is read inside the container from
   `/config/auth`.
-- Neither ever appears on the host command line.
+- Neither is on the script's command line or the `docker` commands it
+  runs, and the key reaches the gluetun container over stdin. Inside the
+  containers they do become arguments for a moment (`wget --header` in
+  gluetun, `deluge-console -P` in deluge), and container processes are
+  host processes, so a local user running `ps` at that moment could see
+  them.
 
 ## Deluge management scripts
 
