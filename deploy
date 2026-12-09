@@ -743,19 +743,73 @@ def preflight(host, entries):
         raise Fail("cannot install:\n  " + "\n  ".join(problems))
 
 
+def _rewrite(fd, data):
+    with os.fdopen(os.dup(fd), "r+b") as f:
+        f.seek(0)
+        f.write(data)
+        f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def write_stack_file(host, e):
-    """Write in place, so the file keeps its owner, group, mode and inode."""
+    """Write in place, so the file keeps its owner, group, mode and inode (a
+    non-root user cannot give a replacement file someone else's owner, and
+    e.g. authelia reads its config as that owner).
+
+    In-place writes are not atomic, so: never through a symlink, never into
+    a file with other hard links (they would change too), and if the write
+    fails the old bytes are put back (the backup holds them as well). A new
+    file that fails half-written is removed."""
     p = host.path(e.target)
     if e.old is None:
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "xb") as f:
-            f.write(e.data)
-    else:
-        with open(p, "r+b") as f:
-            f.write(e.data)
-            f.truncate()
-            f.flush()
-            os.fsync(f.fileno())
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o666)
+        try:
+            _rewrite(fd, e.data)
+        except OSError:
+            os.unlink(p)
+            raise
+        finally:
+            os.close(fd)
+        return
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as err:
+        if p.is_symlink():
+            raise Fail(f"{e.target} is a symlink; refusing to write through "
+                       "it") from None
+        raise Fail(f"cannot open {e.target}: {err.strerror}") from None
+    try:
+        links = os.fstat(fd).st_nlink
+        if links != 1:
+            raise Fail(f"{e.target} has {links} hard links; refusing to "
+                       "rewrite it in place (the other links would change "
+                       "too)")
+        try:
+            _rewrite(fd, e.data)
+        except OSError as err:
+            try:
+                _rewrite(fd, e.old)
+                state = "its old contents were put back"
+            except OSError:
+                state = ("it may be HALF-WRITTEN; its old contents are in "
+                         f"{host.path(STACKS[e.stack]) / BACKUP_DIR}")
+            raise Fail(f"writing {e.target} failed ({err.strerror}); "
+                       f"{state}") from None
+    finally:
+        os.close(fd)
+
+
+def restore_stack_file(host, e):
+    """Put a stack file back as it was before this run wrote it."""
+    p = host.path(e.target)
+    fd = os.open(p, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        _rewrite(fd, e.old)
+    finally:
+        os.close(fd)
 
 
 def install_host_file(host, e):
@@ -892,31 +946,43 @@ class Deploy:
                 + ", ".join(e.target for e in confs)
                 + ". Run deploy again once swag is up.")
             return
-        for e in confs:
-            say(f"installing {e.target}")
-            self.backup(e)
-            write_stack_file(self.host, e)
-        ok, out = nginx_test()
-        if ok:
-            self.changed.update(e.target for e in confs)
-            return
-        say(self.red(out))
-        say("nginx -t failed: restoring the previous proxy confs")
-        for e in confs:
-            if e.old is None:
-                say(f"  moved {e.target} to {self.backups.stash(e)}")
-            else:
-                with open(self.host.path(e.target), "r+b") as f:
-                    f.write(e.old)
-                    f.truncate()
-                say(f"  restored {e.target}")
+        written, failure = [], None
+        try:
+            for e in confs:
+                say(f"installing {e.target}")
+                self.backup(e)
+                write_stack_file(self.host, e)
+                written.append(e)
+        except (Fail, OSError) as err:
+            failure = f"installing the proxy confs stopped: {err}"
+        if failure is None:
+            ok, out = nginx_test()
+            if ok:
+                self.changed.update(e.target for e in confs)
+                return
+            say(self.red(out))
+            failure = "nginx -t rejected the new proxy confs"
+        say(f"{failure}: restoring the previous proxy confs")
+        unrestored = []
+        for e in written:  # each one on its own: one failure stops none
+            try:
+                if e.old is None:
+                    say(f"  moved {e.target} to {self.backups.stash(e)}")
+                else:
+                    restore_stack_file(self.host, e)
+                    say(f"  restored {e.target}")
+            except (Fail, OSError) as err:
+                unrestored.append(e.target)
+                say(f"  COULD NOT restore {e.target}: {err}")
         ok, out = nginx_test()
         if not ok:
             say(self.red(out))
-        raise Fail("nginx -t rejected the new proxy confs; they were rolled "
-                   "back and nothing else was installed. nginx -t after the "
-                   "rollback: " + ("ok" if ok else "STILL FAILING, fix swag "
-                                   "by hand"))
+        raise Fail(failure + "; they were rolled back and nothing else was "
+                   "installed. "
+                   + (f"NOT rolled back (old copies in {BACKUP_DIR}): "
+                      + ", ".join(unrestored) + ". " if unrestored else "")
+                   + "nginx -t after the rollback: "
+                   + ("ok" if ok else "STILL FAILING, fix swag by hand"))
 
     def act(self, argv, why):
         cmd = shlex.join(str(a) for a in argv)

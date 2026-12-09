@@ -7,6 +7,7 @@ PATH shim that logs its argv and answers from a state directory, so the tests
 see exactly what deploy would do to the server.
 """
 
+import errno
 import importlib.machinery
 import importlib.util
 import json
@@ -16,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import textwrap
+import types
 
 import pytest
 
@@ -1108,6 +1110,69 @@ def test_nginx_failure_rolls_back_and_aborts(synced):
     assert stashed.read_text() == "server {}\n"
     assert synced.effects(calls) == ["exec swag nginx -t", "exec swag nginx -t"]
     assert synced.installed("/etc/smartd.conf").read_bytes().endswith(b"# drift\n")
+
+
+def test_failed_conf_write_rolls_back_the_ones_already_written(synced):
+    first = "/opt/mediaserver/swag/nginx/proxy-confs/radarr.subdomain.conf"
+    old_first = synced.installed(first).read_bytes() + b"# drift\n"
+    synced.installed(first).write_bytes(old_first)
+    # The second conf cannot be rewritten in place: it has another link.
+    synced.drift(CONF)
+    os.link(synced.installed(CONF), synced.tmp / "elsewhere.conf")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "hard links" in out
+    assert "rolled back" in out
+    assert synced.installed(first).read_bytes() == old_first
+    assert (synced.tmp / "elsewhere.conf").read_bytes().endswith(b"# drift\n")
+    assert synced.effects(calls) == ["exec swag nginx -t"]
+
+
+def test_conf_symlink_is_not_written_through(synced):
+    target = synced.tmp / "outside.conf"
+    target.write_bytes(synced.installed(CONF).read_bytes() + b"# drift\n")
+    synced.installed(CONF).unlink()
+    synced.installed(CONF).symlink_to(target)
+    rc, out, _ = synced.run()
+    assert rc == 1
+    assert "is a symlink" in out
+    assert target.read_bytes().endswith(b"# drift\n")
+
+
+def test_failed_in_place_write_puts_old_bytes_back(tmp_path, monkeypatch):
+    host = deploy.Host(tmp_path)
+    target = "/opt/mediaserver/x.conf"
+    p = host.path(target)
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"old contents\n")
+    e = types.SimpleNamespace(target=target, old=b"old contents\n",
+                              data=b"new" * 100, stack="mediaserver")
+    real, calls = deploy._rewrite, []
+
+    def disk_full_once(fd, data):
+        calls.append(data)
+        if len(calls) == 1:
+            os.write(fd, data[:5])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(fd, data)
+    monkeypatch.setattr(deploy, "_rewrite", disk_full_once)
+    with pytest.raises(deploy.Fail, match="old contents were put back"):
+        deploy.write_stack_file(host, e)
+    assert p.read_bytes() == b"old contents\n"
+
+
+def test_failed_new_file_write_leaves_nothing(tmp_path, monkeypatch):
+    host = deploy.Host(tmp_path)
+    e = types.SimpleNamespace(target="/opt/mediaserver/new.conf", old=None,
+                              data=b"x" * 10, stack="mediaserver")
+
+    def disk_full(fd, data):
+        os.write(fd, data[:3])
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(deploy, "_rewrite", disk_full)
+    with pytest.raises(OSError):
+        deploy.write_stack_file(host, e)
+    assert not host.path(e.target).exists()
 
 
 def test_nginx_still_failing_after_rollback_says_so(synced):
