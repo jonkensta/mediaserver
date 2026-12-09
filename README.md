@@ -63,7 +63,7 @@ sudo groupadd -g 1012 media
 sudo useradd -u 1012 -g media media
 id media    # uid=1012(media) gid=1012(media)
 
-# ./deploy runs as you (it refuses root): it writes into the stack
+# ./deploy runs as you: it writes into the stack
 # directories through the media group and runs docker commands itself.
 sudo usermod -aG media,docker "$USER"   # then log out and back in
 ```
@@ -190,20 +190,21 @@ Authelia refuses to start on any config error, so a mistake fails loudly.
 
 ```bash
 docker network create mediaserver   # shared with the pihole stack
+cd ~/Source/mediaserver
 ./deploy
 ```
 
 `./deploy` installs the units, scripts and configs (see
-[docs/deploy.md](docs/deploy.md)). On a fresh host it ends with "NOT DONE"
-items: the proxy confs wait for swag to run (they are tested with `nginx -t`
-inside it), and `mediaserver.service` is not running yet to be reloaded.
+[docs/deploy.md](docs/deploy.md)). On a fresh host it ends with notes
+instead of reloads: swag, authelia and `mediaserver.service` are not running
+yet.
 
 Start the services that do not need the pool, then bring the pool up on its
 own. Do not enable `mediaserver.service` yet: mount-das starts it as soon
 as the DAS is up if it is enabled, before the pool is ready for it.
 
 ```bash
-sudo systemctl enable --now docker-compose@pihole.service smartd.service nut.target
+sudo systemctl enable --now docker-compose@pihole.service smartd.service
 sudo systemctl start mergerfs.service    # powers the DAS on, mounts branches and pool
 mountpoint /mnt/merged                   # must say "/mnt/merged is a mountpoint"
 ```
@@ -246,7 +247,10 @@ sudo systemctl start mediaserver.service
   `docker restart swag` and watch `docker logs -f swag` until it reports
   the server ready. See the
   [SWAG documentation](https://docs.linuxserver.io/general/swag/).
-- Run `./deploy` again: with swag up it installs and tests the proxy confs.
+- The proxy confs are already installed: `docker exec swag nginx -t` checks
+  them once swag is up.
+- **NUT**: commission it and only then enable `nut.target`, as in
+  [docs/power.md](docs/power.md#a-fresh-host).
 - Create a DNS record for each subdomain: `cf-dns add <name>`. The default
   target, `home.jstarr.me`, must already point at this server
   (cloudflare-ddns keeps only `jstarr.me` itself up to date): check with

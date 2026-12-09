@@ -263,9 +263,8 @@ Preconditions for `--execute` (all enforced by the script):
   restart is not guarded at all.)
 - If `/var/lib/drain-branch/needs-recovery` or `/run/drain-branch.stopped`
   exists, a previous run needs attention: the containers stay down and new
-  runs refuse until it is resolved. `./deploy` will not reload
-  `mediaserver.service` while either exists, and the reload itself refuses
-  too.
+  runs refuse until it is resolved. `mediaserver.service` refuses a reload
+  while either exists, so `./deploy` cannot bring the containers back.
 
 For the next retirement (from the unit's own comment): set the source in
 `drain-branch.service`, make it NC with `category.create=mspmfs` (see

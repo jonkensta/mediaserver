@@ -53,13 +53,14 @@ proxies each `<name>.jstarr.me` to its container. Documentation:
 
 - The proxy confs are tracked in
   `stacks/mediaserver/swag/nginx/proxy-confs/*.conf` and installed to
-  `/opt/mediaserver/swag/nginx/proxy-confs/` by `./deploy`, which tests them
-  with `nginx -t` inside swag before anything else is installed, rolls them
-  back if it fails or cannot run, and reloads nginx afterwards (see [deploy.md](deploy.md)).
+  `/opt/mediaserver/swag/nginx/proxy-confs/` by `./deploy`, which then runs
+  `nginx -t` inside swag and reloads nginx if the test passes (see
+  [deploy.md](deploy.md)). A conf that fails the test stays installed but
+  unloaded: fix it in the repo and deploy again.
   Do not copy the `*.conf.sample` files by hand: write or edit the conf in
   the repo and deploy it.
-- `./deploy --diff` reports any `*.conf` in that directory that the repo
-  does not have as `extra`, so the repo is the full list.
+- `./deploy --diff` lists any `*.conf` in that directory that the repo
+  does not have as `extra`.
 - Services proxied: austin-calendar (`calendar.`), bazarr, bookportal,
   deluge, foundryvtt, health, healthchecks, heimdall, jellyfin, kimai,
   memos (`notes.`), piano-trainer (`piano.`), pihole, prowlarr, radarr,
@@ -166,10 +167,9 @@ comment breaks startup.
 
 ### Validating a config change
 
-`./deploy` validates a changed `configuration.yml` (or compose file) with
-`authelia validate-config` in a throwaway container, using the candidate
-compose file and the host `.env`, before installing anything. By hand on the
-host:
+`./deploy` does not validate `configuration.yml`: it installs it and
+restarts authelia, which refuses to start on a config error. To check a
+change that is already installed, on the host:
 
 ```bash
 cd /opt/mediaserver && docker compose run --rm --no-deps authelia \

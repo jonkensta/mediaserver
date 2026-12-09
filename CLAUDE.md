@@ -30,13 +30,13 @@ not repo paths.
 ## Deploying
 
 ```bash
-./deploy --diff   # how the server differs (secrets masked); exit 1 on drift
+./deploy --diff   # how the server differs; exit 1 on drift
 ./deploy          # validate, install, run only the follow-ups the changes need
 ```
 
 From the workstation it needs a clean tree with `HEAD` = `origin/main`, and
 runs itself on the server over ssh, after fast-forwarding the server clone
-(`--diff` too: it changes no installed file, but it does update the clone). Details, follow-ups, backups and the
+(`--diff` too: it changes no installed file, but it does update the clone). Details, follow-ups and the
 one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
 `python -m pytest tests/`.
 
