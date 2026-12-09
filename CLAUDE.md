@@ -214,7 +214,8 @@ files of identical size will silently overwrite each other.
 
   Preconditions (enforced): sources set NC and `category.create=mspmfs` in
   the live mergerfs. Do not start or reload `mediaserver.service` during the
-  window. If `/var/lib/drain-branch/needs-recovery` or
+  window (its `ExecReload` takes drain-branch's lock, so a reload during a
+  run fails rather than bring the stopped containers back). If `/var/lib/drain-branch/needs-recovery` or
   `/run/drain-branch.stopped` exists, a previous run needs attention: the
   containers stay down and new runs refuse until it is resolved.
 

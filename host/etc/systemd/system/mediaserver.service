@@ -21,7 +21,12 @@ ExecStartPre=-/usr/bin/docker network create mediaserver
 ExecStartPre=-/usr/bin/docker compose pull --ignore-buildable
 ExecStart=/usr/bin/docker compose up --remove-orphans
 ExecStop=/usr/bin/docker compose down
-ExecReload=/usr/bin/docker compose up -d --remove-orphans
+# Under drain-branch's lock: a reload while a drain run has stopped the pool
+# containers would bring them back with files moving underneath. A drain
+# takes the lock before it stops anything, so whichever comes second fails
+# (this reload exits 1; a drain starting mid-reload refuses to run).
+ExecReload=/usr/bin/flock --nonblock /run/lock/drain-branch.lock \
+  /usr/bin/docker compose up -d --remove-orphans
 Restart=on-failure
 RestartSec=30
 
