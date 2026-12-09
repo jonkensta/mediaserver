@@ -231,6 +231,8 @@ class MigrateSecretsTests(unittest.TestCase):
         self.assertEqual(self.rc, 0, self.output)
         for stack in ("mediaserver", "pihole"):
             old, new = self.old[stack], self.new[stack]
+            # Dropped from the repo after the base commit; the host never ran them.
+            old = {k: v for k, v in old.items() if k not in ("ibp", "ibp-backend")}
             self.assertEqual(set(old), set(new), stack)
             for service in old:
                 got = dict(new[service])

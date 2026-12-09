@@ -736,14 +736,14 @@ def test_nothing_is_ever_deleted(synced):
     (synced.root / "opt/mediaserver/jellyfin").mkdir()
     (synced.root / "opt/mediaserver/jellyfin/state.db").write_text("x")
     snapshot = synced.all_files()
-    synced.commit("stacks/mediaserver/swag/nginx/proxy-confs/ibp.subdomain.conf")
+    synced.commit("stacks/mediaserver/swag/nginx/proxy-confs/whisker.subdomain.conf")
     synced.commit("host/usr/local/bin/rebalance-branches")
     synced.drift(CONF)
     synced.drift("/etc/smartd.conf")
     rc, out, _ = synced.run()
     assert rc == 0, out
     assert snapshot <= synced.all_files()
-    assert "extra    /opt/mediaserver/swag/nginx/proxy-confs/ibp.subdomain.conf" in out
+    assert "extra    /opt/mediaserver/swag/nginx/proxy-confs/whisker.subdomain.conf" in out
     assert "extra    /usr/local/bin/rebalance-branches" in out
 
 

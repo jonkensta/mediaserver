@@ -20,14 +20,12 @@ state directories:
 - `1000:1000` (jstarr): whisker, austin-calendar, piano-trainer, health,
   health-collector, and memos (`MEMOS_UID`/`MEMOS_GID`);
 - the image's own user: kimai-db (MySQL's `mysql`), kimai, scrutiny (root,
-  for raw disk access), bookportal (nobody), radioambulante, ibp and
-  ibp-backend.
+  for raw disk access), bookportal (nobody) and radioambulante.
 "Behind Authelia" means the proxy conf includes the Authelia snippets.
 
 Several apps are built from separate repos and deployed by those repos' own
 `deploy/deploy.sh`, not by this repo's `./deploy`: whisker, austin-calendar,
-bookportal, radioambulante (content only), piano-trainer and health. The
-IBP website demo is built on the host too. This repo's `./deploy` only
+bookportal, radioambulante (content only), piano-trainer and health. This repo's `./deploy` only
 installs their compose definition and proxy conf.
 
 ## Deluge and Gluetun
@@ -285,23 +283,6 @@ used to demo and test the IBP book-portal browser extension.
 - Deploy with that repo's `deploy/deploy.sh`, the same pattern as whisker.
   The clone needs GitHub auth to fetch (agent forwarding, or this host's key
   once Bitwarden is unlocked).
-
-## IBP website demo
-
-Demo of the Inside Books Project website at `ibp.jstarr.me`, behind
-Authelia. Not the same thing as the Book Portal mock above.
-
-- `ibp-backend` (built from `./ibp/backend`, image `ibp-backend:local`)
-  keeps its SQLite database in `/opt/mediaserver/ibp/data/data.db`.
-- `ibp` (built from `./ibp/frontend`) is nginx serving the frontend and
-  proxying to the backend, with its config bound from
-  `/opt/mediaserver/ibp/nginx.conf`. That file must exist before the stack
-  starts: a missing file bind is created as an empty directory.
-- `ibp/VERSIONS` on the host records which commits of the IBP repos the
-  build contexts hold.
-- The backend has no login of its own on this demo: **Authelia is its only
-  gate**. Never drop the includes from `ibp.subdomain.conf` or publish its
-  ports.
 
 ## Piano Trainer (sight-reading practice)
 

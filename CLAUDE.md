@@ -80,8 +80,8 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
   The 90 s default kills both mid-start.
 - Keep the root NVMe listed **before** the `DEFAULT` line in `smartd.conf`:
   after it, the NVMe would inherit the DAS thermal-shutdown hook.
-- **Authelia is the only gate for Radarr, Sonarr, Prowlarr, Bazarr and the
-  IBP demo** (their own logins are off or absent). Never remove the
+- **Authelia is the only gate for Radarr, Sonarr, Prowlarr and Bazarr**
+  (their own logins are off). Never remove the
   Authelia includes from their proxy confs or publish their ports. Edit the
   \*arr apps' own settings only with the container stopped: they rewrite
   their config on shutdown. Do not put Jellyfin or FoundryVTT behind

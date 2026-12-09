@@ -221,15 +221,13 @@ sudo install -d -o media -g media /mnt/merged/{Movies,TV,Downloads}
 
 The compose file builds several images on this host and binds files that
 the other repos provide. Put each in place before the stack starts, or
-`docker compose up` fails (a missing file bind such as `./ibp/nginx.conf`
-is created as an empty directory, which breaks its container):
+`docker compose up` fails:
 
 - `whisker/app`, `austin-calendar/app`, `bookportal/app`: clones of their
   repos;
 - `piano-trainer/app`, `health/app`, `radioambulante/site` and
   `radioambulante/conf/default.conf`: copied there by those repos' deploy
-  scripts;
-- `ibp/backend`, `ibp/frontend` and `ibp/nginx.conf`: the IBP website demo.
+  scripts.
 
 See [docs/services.md](docs/services.md) for each. Then enable and start
 the stack:

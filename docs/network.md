@@ -61,9 +61,8 @@ proxies each `<name>.jstarr.me` to its container. Documentation:
 - `./deploy --diff` reports any `*.conf` in that directory that the repo
   does not have as `extra`, so the repo is the full list.
 - Services proxied: austin-calendar (`calendar.`), bazarr, bookportal,
-  deluge, foundryvtt, health, healthchecks, heimdall, ibp (the IBP website
-  demo), jellyfin, kimai, memos (`notes.`), piano-trainer (`piano.`),
-  pihole, prowlarr, radarr,
+  deluge, foundryvtt, health, healthchecks, heimdall, jellyfin, kimai,
+  memos (`notes.`), piano-trainer (`piano.`), pihole, prowlarr, radarr,
   radioambulante, scrutiny, sonarr and whisker, plus the Authelia portal
   (`authelia.`).
 - A new subdomain also needs a DNS record: `cf-dns add <name>` (see
