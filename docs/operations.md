@@ -25,7 +25,12 @@ cd /opt/mediaserver && docker compose logs -f [service_name]
 - Most images are on `:latest` and are pulled on every start of
   `mediaserver.service`. If something breaks after a reboot, suspect an
   image bump first.
-- `docker system prune` cleans up unused networks, volumes and containers.
+- To reclaim disk, `docker image prune` removes dangling images (`-a`: every
+  image no container uses). Avoid `docker system prune` and `docker
+  container prune`: they delete stopped containers, including the ones a
+  drain-branch run stopped and its `--restore` expects to restart, and with
+  both stacks down `system prune` also deletes the shared `mediaserver`
+  network, which `docker-compose@pihole.service` cannot start without.
 - Changing a compose file, unit, proxy conf or script: edit the repo and run
   `./deploy` (see [deploy.md](deploy.md)). Do not edit files on the server.
 
