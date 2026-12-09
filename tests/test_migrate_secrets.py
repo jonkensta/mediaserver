@@ -498,6 +498,18 @@ class LoadAutheliaTests(unittest.TestCase):
         self.assertIsInstance(found[("key",)], migrate.Unsupported)
         self.assertIsInstance(found[("list", "[]", "a")], migrate.Unsupported)
 
+    def test_document_markers_are_dropped(self):
+        for text in ["---\nsession:\n  secret: s1\n...\n",
+                     "# header\n--- # start\nsession:\n  secret: s1\n... # end\n# after\n"]:
+            self.assertEqual(self.load(text)[("session", "secret")], "s1", text)
+
+    def test_a_second_document_is_refused(self):
+        for text in ["a: 1\n---\nsession:\n  secret: s1\n",
+                     "a: 1\n...\n---\nb: 2\n", "a: 1\n...\nb: 2\n"]:
+            with self.assertRaises(RuntimeError, msg=text) as cm:
+                self.load(text)
+            self.assertIn("more than one YAML document", str(cm.exception))
+
     def test_parse_errors_do_not_echo_values(self):
         with self.assertRaises(RuntimeError) as cm:
             self.load("a: 1\nsession:\n  secret: 'SEKRIT55\n")
