@@ -1381,7 +1381,14 @@ def remote_main(args):
         flags.append("--diff")
     if args.no_actions:
         flags.append("--no-actions")
+    # Check the clone before running its ./deploy: the checks live in that
+    # script, so they cannot vouch for it. pull --ff-only also succeeds on a
+    # clone that is ahead of origin, or has local edits it does not touch.
     cmd = (f"cd {remote_clone_path(clone)} && git pull --ff-only && "
+           f"{{ [ \"$(git rev-parse HEAD)\" = {head} ] && "
+           f"[ -z \"$(git status --porcelain)\" ] || "
+           f"{{ echo 'deploy: the server clone is not a clean checkout of "
+           f"{head[:12]}; fix it by hand' >&2; exit 1; }}; }} && "
            f"./deploy {shlex.join(flags)}")
     return run(["ssh", "-t", host, cmd], show=True).returncode
 

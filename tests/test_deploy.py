@@ -109,6 +109,11 @@ if name == "systemctl":
             shutil.rmtree(state / "containers" / "deluge", ignore_errors=True)
     sys.exit(0 if ok else 1)
 
+if name == "ssh" and os.environ.get("SHIM_SSH_ROOT"):
+    # Run the remote command here, against the fake server root.
+    os.environ["DEPLOY_ROOT"] = os.environ["SHIM_SSH_ROOT"]
+    os.execvp("bash", ["bash", "-c", args[-1]])
+
 if name == "mountpoint":
     p = state / "mountpoints"
     mps = p.read_text().splitlines() if p.exists() else []
@@ -1445,9 +1450,43 @@ def test_remote_runs_over_ssh(remote):
     assert rc == 0, out
     (call,) = calls
     assert call["argv"][:3] == ["ssh", "-t", "fake-server-host"]
-    assert call["argv"][3] == (
-        "cd ~/Source/mediaserver && git pull --ff-only && "
-        f"./deploy --local --expect-commit {head} --diff")
+    cmd = call["argv"][3]
+    assert cmd.startswith("cd ~/Source/mediaserver && git pull --ff-only && ")
+    assert f'[ "$(git rev-parse HEAD)" = {head} ]' in cmd
+    assert '[ -z "$(git status --porcelain)" ]' in cmd
+    assert cmd.endswith(f" && ./deploy --local --expect-commit {head} --diff")
+
+
+@pytest.fixture
+def server_clone(remote):
+    world, env = remote
+    clone = world.tmp / "server-clone"
+    git(world.tmp, "clone", "-q", str(world.tmp / "origin.git"), str(clone))
+    env.update(DEPLOY_CLONE=str(clone), SHIM_SSH_ROOT=str(world.root))
+    return world, env, clone
+
+
+def test_remote_runs_the_server_clone(server_clone):
+    world, env, clone = server_clone
+    rc, out, _ = world.run("--diff", env=env)
+    assert rc == 1, out  # nothing is installed on the fake server yet
+    assert f"from {clone}\n" in out
+    assert "new      /etc/smartd.conf" in out
+
+
+@pytest.mark.parametrize("spoil", ["ahead", "dirty"])
+def test_remote_refuses_a_spoiled_server_clone(server_clone, spoil):
+    world, env, clone = server_clone
+    if spoil == "ahead":
+        (clone / "deploy").write_text("#!/bin/sh\necho RAN-UNVERIFIED\n")
+        git(clone, "commit", "-q", "-am", "local change")
+    else:
+        (clone / "stray").write_text("x\n")
+    rc, out, calls = world.run("--diff", env=env)
+    assert rc == 1
+    assert "not a clean checkout" in out
+    assert "RAN-UNVERIFIED" not in out
+    assert [c["argv"][0] for c in calls] == ["ssh"]
 
 
 def test_remote_clone_override(remote):
