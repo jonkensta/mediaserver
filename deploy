@@ -555,12 +555,30 @@ def read_installed(host, target):
 _running = {}
 
 
+def docker_up():
+    """Whether dockerd runs. Checked before any docker command: with only
+    docker.socket listening, the docker CLI would start dockerd, and dockerd
+    restores containers with restart policies (pihole) as it starts."""
+    if "docker.service" not in _running:
+        _running["docker.service"] = \
+            unit_state("docker.service") == "active"
+    return _running["docker.service"]
+
+
 def container_running(name):
     if name not in _running:
+        if not docker_up():
+            _running[name] = False
+            return False
         proc = run(["docker", "inspect", "-f", "{{.State.Running}}", name],
                    capture="stdout")
         _running[name] = proc.returncode == 0 and proc.stdout.strip() == "true"
     return _running[name]
+
+
+def not_running_why(name):
+    return "docker is not running" if not docker_up() \
+        else f"{name} is not running"
 
 
 def compare(host, entries):
@@ -652,7 +670,7 @@ def describe(e):
     if e.status == "mode":
         return f"mode     {e.shown} (is {e.old_mode:04o}, want {e.mode:04o})"
     if e.status == "unknown":
-        return f"unknown  {e.shown} ({e.container} is not running)"
+        return f"unknown  {e.shown} ({not_running_why(e.container)})"
     return f"{e.status:<8} {e.shown}"
 
 
@@ -899,6 +917,10 @@ def validate(host, entries, red):
     # The compose file gives Authelia its secrets (the *_FILE variables), so a
     # compose change is validated by Authelia too, even with the YAML as is.
     if AUTHELIA_CONFIG in changed or MEDIA_COMPOSE in changed:
+        if not docker_up():
+            raise Fail(f"cannot validate {AUTHELIA_CONFIG}: docker.service is "
+                       "not running (deploy does not start it); nothing was "
+                       "installed")
         say(f"validating {AUTHELIA_CONFIG} (authelia validate-config)")
         cand = REPO / "stacks/mediaserver/authelia/configuration.yml"
         name = f"deploy-authelia-validate-{os.getpid()}"
@@ -1252,6 +1274,8 @@ def authelia_current(host):
     """Whether the authelia container was created from the repo's compose
     definition: compose's own config hash (what `compose up` compares to
     decide on recreating) against the label on the container."""
+    if not docker_up():
+        return False
     proc = run(compose_cmd(host, "mediaserver", "config", "--hash", "authelia"),
                capture="stdout", env=compose_env("mediaserver"))
     want = proc.stdout.split() if proc.returncode == 0 else []

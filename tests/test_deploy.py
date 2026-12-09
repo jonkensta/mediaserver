@@ -319,7 +319,8 @@ class World:
         s = self.state
         (s / "units").mkdir(parents=True)
         (s / "running").mkdir()
-        for unit in ["mediaserver.service", "docker-compose@pihole.service"]:
+        for unit in ["mediaserver.service", "docker-compose@pihole.service",
+                     "docker.service"]:
             (s / "units" / unit).write_text("active\n")
         (s / "units/drain-branch.service").write_text("inactive\n")
         for name in ["swag", "deluge", "authelia", "scrutiny"]:
@@ -486,6 +487,29 @@ def test_diff_shows_container_drift(synced):
     rc, out, _ = synced.run("--diff")
     assert rc == 0, out
     assert f"unknown  deluge:{DELUGE} (deluge is not running)" in out
+
+
+def test_diff_never_wakes_a_stopped_dockerd(synced):
+    (synced.state / "units/docker.service").write_text("inactive\n")
+    rc, out, calls = synced.run("--diff")
+    assert rc == 0, out
+    assert f"unknown  deluge:{DELUGE} (docker is not running)" in out
+    assert not any(c["argv"][0] == "docker" for c in calls)
+
+
+def test_deploy_never_wakes_a_stopped_dockerd(synced):
+    (synced.state / "units/docker.service").write_text("inactive\n")
+    synced.drift("/opt/mediaserver/authelia/configuration.yml")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "docker.service is not running" in out
+    assert not any(c["argv"][0] == "docker" for c in calls)
+    synced.drift(CONF)
+    synced.installed("/opt/mediaserver/authelia/configuration.yml").write_bytes(
+        synced.repo_bytes("stacks/mediaserver/authelia/configuration.yml"))
+    rc, out, calls = synced.run("--no-actions")
+    assert "swag is not running" in out
+    assert not any(c["argv"][0] == "docker" for c in calls)
 
 
 def hand_edited_compose(world):
