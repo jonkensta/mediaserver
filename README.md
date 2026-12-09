@@ -58,14 +58,18 @@ the containers' binds rely on those paths being absent then (see
 ## 4. Stack directories
 
 ```bash
-sudo mkdir -p /opt/mediaserver/{radarr,sonarr,bazarr,prowlarr,deluge,heimdall,jellyfin,endlessh,gluetun,foundryvtt,cloudflare-ddns,swag}
+sudo mkdir -p /opt/mediaserver/{radarr,sonarr,bazarr,prowlarr,deluge,heimdall,jellyfin,endlessh,gluetun,foundryvtt,cloudflare-ddns}
+sudo mkdir -p /opt/mediaserver/swag/nginx/proxy-confs
 sudo mkdir -p /opt/mediaserver/kimai/{data,plugins,mysql}
 sudo mkdir -p /opt/pihole/config
 
 # The stack directories belong to media; you write into them through the
-# group.
+# group. ./deploy writes the files it installs as you, so the directories
+# it writes into must be group-writable: the stack roots and SWAG's
+# proxy-confs (setgid, so new confs stay group media).
 sudo chown -R media:media /opt/mediaserver /opt/pihole
 sudo chmod 0775 /opt/mediaserver /opt/pihole
+sudo chmod 2775 /opt/mediaserver/swag/nginx/proxy-confs
 
 # Authelia's directory: yours, group media (the container runs as media),
 # setgid so new files there stay group media.

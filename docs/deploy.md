@@ -146,7 +146,8 @@ record it, paste it into a review or a chat, or pipe it to a file.
 1. Lists the drift as `--diff` does (without the diffs) and stops with
    "Already in sync" if there is nothing to do. It refuses if a shadow
    affects a compose file or Authelia config it would install.
-2. Checks it can write every target (preflight), then validates:
+2. Checks it can write every target (preflight; proxy confs only while
+   swag runs, since they wait for it anyway), then validates:
    - each changed compose file with `docker compose config -q` against the
      server's `.env` (shell variables the compose file names, and every
      `COMPOSE_*` variable, are removed first, because a shell variable

@@ -1676,6 +1676,28 @@ def test_proxy_confs_wait_for_swag(synced):
         "install etc/smartd.conf", "sudo systemctl try-restart smartd.service"]
 
 
+def test_proxy_confs_waiting_for_swag_skip_preflight(synced):
+    # A fresh host: swag has not run yet, so its directory is not ready for
+    # the confs. That must not stop everything else.
+    if os.geteuid() == 0:
+        pytest.skip("root writes everywhere")
+    (synced.state / "running/swag").unlink()
+    swag = synced.installed("/opt/mediaserver/swag")
+    shutil.rmtree(swag)
+    swag.mkdir(mode=0o555)
+    swag.chmod(0o555)
+    try:
+        synced.drift("/etc/smartd.conf")
+        rc, out, calls = synced.run()
+    finally:
+        swag.chmod(0o755)
+    assert rc == 1
+    assert "not writable" not in out
+    assert "swag is not running" in out
+    assert synced.effects(calls) == [
+        "install etc/smartd.conf", "sudo systemctl try-restart smartd.service"]
+
+
 # --------------------------------------------------------------------------
 # The command runner never touches the DAS chain.
 

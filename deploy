@@ -1271,6 +1271,7 @@ class Deploy:
             say("Already in sync; nothing to do.")
             return 0
         todo = self.hold_back_authelia(todo)
+        todo = self.hold_back_proxy_confs(todo)
         preflight(self.host, todo)
         validate(self.host, todo, self.red)
         if self.needs_sudo(todo):
@@ -1386,13 +1387,26 @@ class Deploy:
             + "  Run deploy again once that is resolved.")
         return [e for e in todo if e not in held]
 
+    def hold_back_proxy_confs(self, todo):
+        """Leave the proxy confs out, preflight included, while swag is not
+        running to test them (on a fresh host swag has not yet created the
+        directory they go in). Checked again before they are written."""
+        confs = [e for e in todo if e.target.startswith(PROXY_CONFS + "/")]
+        if not confs or container_running("swag"):
+            return todo
+        self.swag_down(confs)
+        return [e for e in todo if e not in confs]
+
+    def swag_down(self, confs):
+        self.pending.append(
+            "swag is not running, so the proxy confs cannot be tested "
+            "with nginx -t and were NOT installed: "
+            + ", ".join(e.target for e in confs)
+            + ". Run deploy again once swag is up.")
+
     def install_proxy_confs(self, confs):
         if not container_running("swag"):
-            self.pending.append(
-                "swag is not running, so the proxy confs cannot be tested "
-                "with nginx -t and were NOT installed: "
-                + ", ".join(e.target for e in confs)
-                + ". Run deploy again once swag is up.")
+            self.swag_down(confs)
             return
         written, failure = [], None
         try:
