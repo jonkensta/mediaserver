@@ -165,8 +165,8 @@ record it, paste it into a review or a chat, or pipe it to a file.
 4. Installs the other files:
    - `stacks/` files are rewritten in place as your user, keeping owner,
      group, mode and inode (a new file is 0644, new directories 0755). It
-     refuses to write through a symlink or into a file with other hard
-     links, and holds Ctrl-C/SIGHUP/SIGTERM until a file is whole.
+     refuses to write through a symlink (the file itself, or any directory
+     between `/opt/<stack>` and it) or into a file with other hard links, and holds Ctrl-C/SIGHUP/SIGTERM until a file is whole.
    - `host/` files go through `sudo install`: root:root, 0755 under
      `/usr/local/bin`, 0644 elsewhere. `/etc/nut` files keep their existing
      owner, group and mode (new ones: root, the group of `/etc/nut`, 0640).

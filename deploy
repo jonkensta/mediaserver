@@ -960,15 +960,33 @@ def nearest_existing(p):
     return p
 
 
+def symlinked_dir(host, e):
+    """The first directory below the stack root on the way to a stacks/
+    target that is a symlink, or None. O_NOFOLLOW guards only the file
+    itself: a symlinked directory would send the write somewhere else."""
+    base = host.path(STACKS[e.stack])
+    p = host.path(e.target).parent
+    chain = []
+    while p != base and base in p.parents:
+        chain.append(p)
+        p = p.parent
+    return next((d for d in reversed(chain) if d.is_symlink()), None)
+
+
 def preflight(host, entries):
     """Fail before anything is written if a stacks/ target is not
-    writable by this user."""
+    writable by this user, or lies under a symlinked directory."""
     problems = []
     stacks = set()
     for e in entries:
         if e.kind != "stack" or not e.content_changed:
             continue
         stacks.add(e.stack)
+        link = symlinked_dir(host, e)
+        if link:
+            problems.append(f"{e.target}: {link} is a symlink; refusing to "
+                            "write through it")
+            continue
         p = host.path(e.target)
         target = p if p.exists() else nearest_existing(p)
         if not os.access(target, os.W_OK):
@@ -1036,12 +1054,17 @@ def write_stack_file(host, e):
     e.g. authelia reads its config as that owner). A new file is 0644,
     whatever the umask: containers read these as their own users.
 
-    In-place writes are not atomic, so: never through a symlink, never into
+    In-place writes are not atomic, so: never through a symlink (the file
+    or a directory below the stack root), never into
     a file with other hard links (they would change too), signals that would
     stop deploy are held until the file is whole, and if the write fails the
     old bytes are put back (the backup holds them as well). A new file that
     fails half-written is removed."""
     p = host.path(e.target)
+    link = symlinked_dir(host, e)
+    if link:
+        raise Fail(f"{link} is a symlink; refusing to write {e.target} "
+                   "through it")
     if e.old is None:
         make_dirs(p.parent)
         with held_signals():

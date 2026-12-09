@@ -1412,6 +1412,21 @@ def test_conf_symlink_is_not_written_through(synced):
     assert target.read_bytes().endswith(b"# drift\n")
 
 
+def test_symlinked_directory_is_not_written_through(synced):
+    # O_NOFOLLOW guards only the last component.
+    scrutiny = synced.installed("/opt/mediaserver/scrutiny")
+    outside = synced.tmp / "outside-scrutiny"
+    scrutiny.rename(outside)
+    scrutiny.symlink_to(outside)
+    collector = outside / "config/collector.yaml"
+    collector.write_bytes(collector.read_bytes() + b"# drift\n")
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "scrutiny is a symlink; refusing to write through it" in out
+    assert collector.read_bytes().endswith(b"# drift\n")
+    assert synced.effects(calls) == []
+
+
 def test_failed_in_place_write_puts_old_bytes_back(tmp_path, monkeypatch):
     host = deploy.Host(tmp_path)
     target = "/opt/mediaserver/x.conf"
