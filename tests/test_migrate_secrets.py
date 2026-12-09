@@ -378,6 +378,17 @@ class MigrateSecretsRefusalTests(unittest.TestCase):
         for path in secrets.iterdir():
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
 
+    def test_precreated_secrets_dir_must_be_group_traversable(self):
+        build_tree(self.root)
+        secrets = self.root / "opt/mediaserver/authelia/secrets"
+        secrets.mkdir(mode=0o700)
+        secrets.chmod(0o700)
+        rc, out = run_tool(self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{secrets} is not traversable by group", out)
+        self.assertEqual(list(secrets.iterdir()), [])
+        self.assertFalse((self.root / "opt/mediaserver/.env").exists())
+
     def test_url_safe_kimai_password_needs_no_url_variable(self):
         build_tree(self.root, fake=dict(FAKE, YOUR_KIMAI_DB_PASSWORD="dbpw-SEKRIT04"))
         rc, out = run_tool(self.root)
