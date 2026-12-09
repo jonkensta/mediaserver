@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1347,6 +1348,37 @@ def test_failed_in_place_write_puts_old_bytes_back(tmp_path, monkeypatch):
     with pytest.raises(deploy.Fail, match="old contents were put back"):
         deploy.write_stack_file(host, e)
     assert p.read_bytes() == b"old contents\n"
+
+
+@pytest.mark.parametrize("old", [b"old, and longer than the new bytes\n", None])
+def test_signal_during_a_write_waits_for_the_whole_file(tmp_path, monkeypatch,
+                                                        old):
+    # Killed between the write and the truncate, an in-place write would
+    # leave the new bytes followed by the old tail.
+    host = deploy.Host(tmp_path)
+    target = "/opt/mediaserver/x.conf"
+    p = host.path(target)
+    p.parent.mkdir(parents=True)
+    if old is not None:
+        p.write_bytes(old)
+    e = types.SimpleNamespace(target=target, old=old, data=b"new\n",
+                              stack="mediaserver")
+    events, real_fsync = [], os.fsync
+
+    def fsync_then_signal(fd):
+        os.kill(os.getpid(), signal.SIGTERM)
+        real_fsync(fd)
+        events.append("written")
+
+    def on_term(*_):
+        events.append(("signal", p.read_bytes()))
+    monkeypatch.setattr(deploy.os, "fsync", fsync_then_signal)
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        deploy.write_stack_file(host, e)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert events == ["written", ("signal", b"new\n")]
 
 
 def test_failed_new_file_write_leaves_nothing(tmp_path, monkeypatch):

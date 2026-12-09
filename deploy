@@ -55,6 +55,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -961,6 +962,25 @@ def preflight(host, entries):
         raise Fail("cannot install:\n  " + "\n  ".join(problems))
 
 
+# Signals that would end deploy partway through rewriting a file in place:
+# Ctrl-C, the ssh session dropping (SIGHUP), a plain kill, quit.
+STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT}
+
+
+class held_signals:
+    """Hold STOP_SIGNALS until the block ends: an in-place write is not
+    atomic, and a deploy ended between writing the new bytes and cutting the
+    old tail would leave a mix of both for the next unit start to read.
+    SIGKILL or a power cut can still do that; the backup holds the old
+    copy."""
+
+    def __enter__(self):
+        self.old = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+
+    def __exit__(self, *exc):
+        signal.pthread_sigmask(signal.SIG_SETMASK, self.old)
+
+
 def _rewrite(fd, data):
     with os.fdopen(os.dup(fd), "r+b") as f:
         f.seek(0)
@@ -976,21 +996,23 @@ def write_stack_file(host, e):
     e.g. authelia reads its config as that owner).
 
     In-place writes are not atomic, so: never through a symlink, never into
-    a file with other hard links (they would change too), and if the write
-    fails the old bytes are put back (the backup holds them as well). A new
-    file that fails half-written is removed."""
+    a file with other hard links (they would change too), signals that would
+    stop deploy are held until the file is whole, and if the write fails the
+    old bytes are put back (the backup holds them as well). A new file that
+    fails half-written is removed."""
     p = host.path(e.target)
     if e.old is None:
         p.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o666)
-        try:
-            _rewrite(fd, e.data)
-        except OSError:
-            os.unlink(p)
-            raise
-        finally:
-            os.close(fd)
+        with held_signals():
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                         os.O_NOFOLLOW, 0o666)
+            try:
+                _rewrite(fd, e.data)
+            except OSError:
+                os.unlink(p)
+                raise
+            finally:
+                os.close(fd)
         return
     try:
         fd = os.open(p, os.O_RDWR | os.O_NOFOLLOW)
@@ -1005,17 +1027,18 @@ def write_stack_file(host, e):
             raise Fail(f"{e.target} has {links} hard links; refusing to "
                        "rewrite it in place (the other links would change "
                        "too)")
-        try:
-            _rewrite(fd, e.data)
-        except OSError as err:
+        with held_signals():
             try:
-                _rewrite(fd, e.old)
-                state = "its old contents were put back"
-            except OSError:
-                state = ("it may be HALF-WRITTEN; its old contents are in "
-                         f"{host.path(STACKS[e.stack]) / BACKUP_DIR}")
-            raise Fail(f"writing {e.target} failed ({err.strerror}); "
-                       f"{state}") from None
+                _rewrite(fd, e.data)
+            except OSError as err:
+                try:
+                    _rewrite(fd, e.old)
+                    state = "its old contents were put back"
+                except OSError:
+                    state = ("it may be HALF-WRITTEN; its old contents are "
+                             f"in {host.path(STACKS[e.stack]) / BACKUP_DIR}")
+                raise Fail(f"writing {e.target} failed ({err.strerror}); "
+                           f"{state}") from None
     finally:
         os.close(fd)
 
@@ -1025,7 +1048,8 @@ def restore_stack_file(host, e):
     p = host.path(e.target)
     fd = os.open(p, os.O_RDWR | os.O_NOFOLLOW)
     try:
-        _rewrite(fd, e.old)
+        with held_signals():
+            _rewrite(fd, e.old)
     finally:
         os.close(fd)
 
