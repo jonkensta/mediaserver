@@ -148,6 +148,17 @@ if name == "docker":
                 sys.exit(1)
             print("nginx: configuration file test is successful")
             sys.exit(0)
+        if cmd[:2] == ["nginx", "-s"]:
+            p = state / "nginx-generation"
+            if not (state / "nginx-keeps-old-config").exists():
+                gen = int(p.read_text()) if p.exists() else 0
+                p.write_text(str(gen + 1))
+            sys.exit(0)
+        if cmd[:1] == ["pgrep"]:
+            p = state / "nginx-generation"
+            gen = int(p.read_text()) if p.exists() else 0
+            print(f"{1000 + 2 * gen}\n{1001 + 2 * gen}")
+            sys.exit(0)
         if cmd[:1] == ["cat"]:
             p = state / "containers" / cname / cmd[1].lstrip("/")
             if p.exists():
@@ -235,7 +246,7 @@ def classify(call):
         if args[0] == "inspect":
             return None
         if args[0] == "exec":
-            if args[2:3] == ["cat"]:
+            if args[2:3] in (["cat"], ["pgrep"]):
                 return None
             return "exec " + " ".join(args[1:])
         if args[0] == "cp":
@@ -1491,6 +1502,18 @@ def test_reload_blockers_include_shadows(synced, monkeypatch):
     (synced.root / "opt/mediaserver/compose.yaml").write_text("services: {}\n")
     why = deploy.mediaserver_reload_blockers(deploy.Host(synced.root))
     assert any(w.startswith("shadow: /opt/mediaserver/compose.yaml") for w in why)
+
+
+def test_nginx_reload_that_keeps_the_old_config_is_pending(synced):
+    synced.drift(CONF)
+    (synced.state / "nginx-keeps-old-config").touch()
+    rc, out, calls = synced.run()
+    assert rc == 1
+    assert "started no new workers after the reload" in out
+    (synced.state / "nginx-keeps-old-config").unlink()
+    rc, out, calls = synced.run()
+    assert rc == 0, out
+    assert synced.effects(calls) == ["exec swag nginx -s reload"]
 
 
 def test_proxy_confs_wait_for_swag(synced):

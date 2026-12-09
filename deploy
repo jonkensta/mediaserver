@@ -1108,6 +1108,33 @@ def nginx_test():
     return proc.returncode == 0, proc.stdout.rstrip()
 
 
+NGINX_RELOAD_WAIT = 5  # seconds for nginx to start workers on the new config
+
+
+def nginx_workers():
+    """PIDs of swag's nginx worker processes, None if they cannot be read."""
+    proc = run(["docker", "exec", "swag", "pgrep", "-f",
+                "nginx: worker process"], capture="stdout")
+    if proc.returncode not in (0, 1):  # 1: none found
+        return None
+    return set(proc.stdout.split())
+
+
+def nginx_took_reload(before):
+    """Whether nginx started new workers since before was taken. `nginx -s
+    reload` only signals the master: if it then cannot apply the config
+    (say a listen port is taken, which nginx -t does not check), it logs
+    that and keeps the old workers on the old config."""
+    deadline = time.monotonic() + NGINX_RELOAD_WAIT
+    while True:
+        after = nginx_workers()
+        if after is None or after - before:
+            return after is not None
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
 class Deploy:
     def __init__(self, host, entries, red, actions):
         self.host = host
@@ -1324,8 +1351,16 @@ class Deploy:
                 "test with `sudo upsmon -c fsd` only if you mean to "
                 "power-cycle everything.")
         if any(t.startswith(PROXY_CONFS + "/") for t in changed):
-            self.act(["docker", "exec", "swag", "nginx", "-s", "reload"],
-                     "proxy confs changed")
+            before = nginx_workers() if self.actions else None
+            if self.act(["docker", "exec", "swag", "nginx", "-s", "reload"],
+                        "proxy confs changed") and before is not None \
+                    and not nginx_took_reload(before):
+                self.pending.append(
+                    "nginx in swag started no new workers after the reload, so "
+                    "it is most likely still on the old proxy confs (it "
+                    "rejected the new ones after nginx -t passed, e.g. a "
+                    "listen port in use): see /opt/mediaserver/swag/log/"
+                    "nginx/error.log")
 
         reloaded = None
         if MEDIA_COMPOSE in changed:
