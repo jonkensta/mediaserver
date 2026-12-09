@@ -58,6 +58,12 @@ class DotenvValueTests(unittest.TestCase):
                           ("a$5", "a$5"), ("a$$X", "a$X")]:  # as compose 5.8 reads them
             self.assertEqual(self.value(f"CLOUDFLARE_API_TOKEN={raw}\n"), want, raw)
 
+    def test_colon_assignments_count(self):
+        # compose 5.8 reads KEY: value too, so a later one wins over KEY=.
+        self.assertEqual(self.value("CLOUDFLARE_API_TOKEN=old\n"
+                                    "CLOUDFLARE_API_TOKEN: 'new'\n"), "new")
+        self.assertEqual(self.value("CLOUDFLARE_API_TOKEN : a=b\n"), "a=b")
+
     def test_missing_variable_is_none(self):
         self.assertIsNone(self.value("OTHER='x'\n"))
 

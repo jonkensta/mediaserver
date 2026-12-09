@@ -93,10 +93,12 @@ def dotenv_value(path, name):
         line = line.strip()
         if line.startswith("export "):
             line = line[len("export "):].lstrip()
-        key, sep, val = line.partition("=")
-        if not sep or key.strip() != name:
+        # compose takes KEY=value and KEY: value alike: the first = or :
+        # ends the name.
+        m = re.fullmatch(r"([^=:]*)[=:](.*)", line)
+        if not m or m[1].strip() != name:
             continue
-        val = val.strip()
+        val = m[2].strip()
         if val[:1] == "'":
             return single_quoted(val)
         if val[:1] == '"':
