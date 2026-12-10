@@ -104,9 +104,6 @@ storage:
   local:
     path: '/config/db.sqlite3'
 
-# No SMTP: identity-verification links (TOTP enrollment, password reset) are
-# written to /config/notification.txt — read them with
-# `docker exec authelia cat /config/notification.txt`.
 notifier:
   # Fastmail SMTP; the app password comes from AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE
   # and the username from AUTHELIA_NOTIFIER_SMTP_USERNAME.
