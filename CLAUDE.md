@@ -18,7 +18,7 @@ Pi-hole. The repo is a verbatim mirror of what is installed on the server.
 | `host/` | `/` (`host/etc/systemd/system/`, `host/etc/smartd.conf`, `host/etc/nut/`, `host/usr/local/bin/`) |
 | `containers/deluge/usr/local/bin/` | `docker cp` into the deluge container |
 | `deploy` | not deployed: the deploy script |
-| `tools/` | not deployed: run from the clone (`rebalance-branches`, one-time migration helpers) |
+| `tools/` | not deployed: run from the clone (`rebalance-branches`) |
 | `docs/`, `tests/` | not deployed |
 
 Every tracked file under `stacks/`, `host/` and `containers/` is installed
@@ -36,8 +36,8 @@ not repo paths.
 
 From the workstation it needs a clean tree with `HEAD` = `origin/main`, and
 runs itself on the server over ssh, after fast-forwarding the server clone
-(`--diff` too: it changes no installed file, but it does update the clone). Details, follow-ups and the
-one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
+(`--diff` too: it changes no installed file, but it does update the clone). Details and follow-ups:
+[docs/deploy.md](docs/deploy.md). Tests:
 `python -m pytest tests/`.
 
 ## Never
@@ -124,5 +124,5 @@ one-time secrets cutover: [docs/deploy.md](docs/deploy.md). Tests:
 - [docs/operations.md](docs/operations.md): runbooks for `relay`,
   `await-block-devices`, `cf-dns`, `update-deluge-port`, the Deluge
   scripts, `mergerfs-hardlink-downloads`, `rebalance-branches`
-- [docs/deploy.md](docs/deploy.md): `./deploy`, secrets, cutover
+- [docs/deploy.md](docs/deploy.md): `./deploy`, secrets
 - [README.md](README.md): bootstrapping a fresh host

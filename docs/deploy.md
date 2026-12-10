@@ -146,55 +146,20 @@ deploy never starts, stops or restarts `mount-das`, `mergerfs` or
 reload is refused by the unit itself while a drain-branch run is active or
 needs attention (see [storage.md](storage.md#5-drain-branch-retiring-a-disk)).
 
+Both reloads do more than apply the file. The mediaserver reload recreates
+every container whose image has a newer copy already pulled, not only the
+ones whose definition changed, and the pihole reload pulls first. To apply a
+change to one service only, run `./deploy --no-actions` and then
+`docker compose up -d --no-deps <service>` in `/opt/mediaserver`;
+`docker compose up -d --dry-run` shows what a reload would recreate.
+
 ## Fresh host
 
 See the [README](../README.md): create users and directories, write the two
 `.env` files from the examples, then `./deploy`.
 
-## One-time cutover from hand-edited files
-
-For a server that still runs the old compose files and `configuration.yml`
-with the credentials pasted in. Run every step on the server, outside a
-drain-branch window.
-
-1. Update the clone: `cd ~/Source/mediaserver && git pull --ff-only`.
-2. Keep private copies of the three old files until the end. They hold the
-   secrets, and the Authelia storage key cannot be recovered if lost:
-
-   ```bash
-   install -d -m 0700 ~/cutover-backup
-   install -m 0600 /opt/mediaserver/docker-compose.yml ~/cutover-backup/mediaserver.yml
-   install -m 0600 /opt/pihole/docker-compose.yml ~/cutover-backup/pihole.yml
-   install -m 0600 /opt/mediaserver/authelia/configuration.yml ~/cutover-backup/
-   ```
-
-3. Extract the secrets: `tools/migrate-secrets --dry-run`, then
-   `tools/migrate-secrets`. It reads the three old files and writes
-   `/opt/mediaserver/.env`, `/opt/pihole/.env` (0600) and
-   `/opt/mediaserver/authelia/secrets/*` (0640). It never prints a value and
-   never overwrites an existing file.
-4. Review: `./deploy --diff`. Until the deploy, do not add `-v` anywhere a
-   screen or log could be seen: the diff of the three old files shows the
-   pasted secrets.
-5. Deploy: `./deploy`. The new compose file and Authelia config go in
-   together, and the mediaserver reload recreates the containers whose
-   definition changed.
-6. Check: `docker logs authelia` and a login with 2FA through a protected
-   site; `docker compose ps` in `/opt/mediaserver` and `/opt/pihole`;
-   Pi-hole answers DNS; Kimai logs in; `./deploy --diff` exits 0.
-7. Clean up, once everything works: `rm -r ~/cutover-backup`, and delete any
-   other old copy of the compose file that still has the secrets in it
-   (`/opt/mediaserver/docker-compose.yml.pre-*`). Then remove
-   `tools/migrate-secrets` and `tests/test_migrate_secrets.py` from the repo.
-
-To go back, copy the backups over the three files with `cat backup > file`
-(which keeps owner and mode), then `sudo systemctl reload
-mediaserver.service` and `sudo systemctl reload docker-compose@pihole.service`.
-The old compose file and old `configuration.yml` only work as a pair.
-
 ## Tests
 
 `python -m pytest tests/` from the repo root. `tests/test_deploy.py` runs
 `deploy` against a temporary directory with external commands recorded
-instead of run. `tests/test_migrate_secrets.py` needs the docker compose CLI
-(no daemon) and commit `ed317cf`, the last one with the placeholder files.
+instead of run.

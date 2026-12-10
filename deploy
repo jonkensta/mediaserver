@@ -152,8 +152,7 @@ def validate(changed):
             continue
         env = f.dest.parent / ".env"
         if not env.exists():
-            sys.exit(f"{env} is missing. Create it from {f.src.parent}/.env.example "
-                     "(or run tools/migrate-secrets for the one-time cutover).")
+            sys.exit(f"{env} is missing. Create it from {f.src.parent}/.env.example.")
         if run(["docker", "compose", "--project-directory", f.dest.parent, "-f", f.src,
                 "--env-file", env, "config", "-q"]):
             sys.exit(f"{f.rel} does not validate; nothing was installed.")

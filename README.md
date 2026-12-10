@@ -8,8 +8,7 @@ and Authelia, and Pi-hole. The repo mirrors what is installed on the server;
 This README covers bootstrapping a fresh host. Everything else is in
 [`docs/`](docs/):
 
-- [docs/deploy.md](docs/deploy.md): the layout, `./deploy`, secrets, and the
-  one-time cutover from hand-edited files
+- [docs/deploy.md](docs/deploy.md): the layout, `./deploy` and secrets
 - [docs/storage.md](docs/storage.md): DAS power, mounts, mergerfs, the
   Docker stack unit, thermal shutdown, draining disks
 - [docs/power.md](docs/power.md): UPS and power loss
@@ -131,11 +130,6 @@ login, the Gluetun API key, Kimai's database and admin credentials, the
 Healthchecks superuser email, the Fastmail login, the Cloudflare API token
 (a *scoped* token with Zone.DNS:Edit + Zone.Zone:Read, not a Global API key)
 and the Pi-hole admin password.
-
-On a server that still runs hand-edited compose files with the credentials
-pasted in, do not do this: follow the
-[cutover procedure](docs/deploy.md#one-time-cutover-from-hand-edited-files)
-instead.
 
 **Authelia.** See [docs/network.md](docs/network.md#authelia-forward-auth-and-2fa)
 for what each file is. The container runs as `1012:1012`, so every file
