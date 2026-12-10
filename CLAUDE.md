@@ -18,7 +18,7 @@ Pi-hole. The repo is a verbatim mirror of what is installed on the server.
 | `host/` | `/` (`host/etc/systemd/system/`, `host/etc/smartd.conf`, `host/etc/nut/`, `host/usr/local/bin/`) |
 | `containers/deluge/usr/local/bin/` | `docker cp` into the deluge container |
 | `deploy` | not deployed: the deploy script |
-| `tools/` | not deployed: one-time migration helpers |
+| `tools/` | not deployed: run from the clone (`rebalance-branches`, one-time migration helpers) |
 | `docs/`, `tests/` | not deployed |
 
 Every tracked file under `stacks/`, `host/` and `containers/` is installed

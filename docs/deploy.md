@@ -14,7 +14,7 @@ server" is always meaningful.
 | `host/` | `/` (`host/etc/...` is `/etc/...`, `host/usr/local/bin/...` is `/usr/local/bin/...`) |
 | `containers/<name>/<path>` | `<path>` inside the running container `<name>` (`docker cp`) |
 
-Not deployed: `deploy` itself, `tools/` (one-time migration helpers),
+Not deployed: `deploy` itself, `tools/` (run from the clone),
 `docs/`, `tests/`, and every `*.example` file.
 
 **Rule: every tracked file under `stacks/`, `host/` and `containers/` is

@@ -222,7 +222,8 @@ journalctl -u drain-branch.service       # nightly progress
 
 ## rebalance-branches
 
-Works on the branches directly, in two modes. Both scan the top-level items
+Not installed on the host: it is rarely needed, so run it from the clone as
+`tools/rebalance-branches`. Works on the branches directly, in two modes. Both scan the top-level items
 of `Movies`, `TV`, `Downloads` and `Music` on each branch.
 
 - **Rebalance** (`--sources <branches> --target <branch>`): moves whole
@@ -248,9 +249,10 @@ refuses otherwise. Stopping `mergerfs.service` does all three (the stack
 stops with it, and the branches stay mounted by `mount-das.service`):
 
 ```bash
-rebalance-branches --sources /mnt/00 /mnt/01 --target /mnt/05     # dry run
+cd ~/Source/mediaserver
+tools/rebalance-branches --sources /mnt/00 /mnt/01 --target /mnt/05     # dry run
 sudo systemctl stop mergerfs.service
-sudo rebalance-branches --sources /mnt/00 /mnt/01 --target /mnt/05 --execute
+sudo tools/rebalance-branches --sources /mnt/00 /mnt/01 --target /mnt/05 --execute
 sudo systemctl start mediaserver.service     # brings mergerfs back too
 ```
 
