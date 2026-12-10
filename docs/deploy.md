@@ -45,7 +45,6 @@ This is a public repo. Secrets live only on the server:
 | health collector settings | `/opt/mediaserver/health/.env` |
 | Healthchecks superuser password | `/opt/mediaserver/healthchecks/config/superuser_password` (0600) |
 | FoundryVTT credentials | `/opt/mediaserver/foundryvtt/secrets.json` |
-| Gluetun API key for `update-deluge-port` | `/etc/mediaserver/gluetun-api-key` (0600) |
 | Cloudflare token for `cf-dns` (optional) | `/etc/mediaserver/cloudflare-api-token` |
 | NUT upsd password | `/etc/nut/upsmon.conf` (not in the repo at all) |
 | Deluge daemon password | `/config/auth` inside the deluge container |
@@ -80,9 +79,6 @@ notice a change to one and runs no follow-up for it. Apply it yourself:
 - `KIMAI_DB_PASSWORD` and `KIMAI_DB_ROOT_PASSWORD` are only read by MySQL
   when its database is first created. To rotate one, change the password
   inside MySQL as well (`ALTER USER`), or Kimai can no longer log in.
-- `GLUETUN_API_KEY` has a second copy in `/etc/mediaserver/gluetun-api-key`
-  for `update-deluge-port`: change both, then reload, or gluetun and the
-  script disagree.
 
 `.gitignore` excludes `.env`, `stacks/mediaserver/authelia/users_database.yml`
 and `stacks/mediaserver/authelia/secrets/`. Never commit a real credential

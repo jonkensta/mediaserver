@@ -3,9 +3,9 @@
 #
 # Credentials are never passed on this script's command line or the docker
 # command lines it runs (shell history, `ps`):
-#   - The Gluetun API key comes from $GLUETUN_API_KEY or $GLUETUN_API_KEY_FILE
-#     (default /etc/mediaserver/gluetun-api-key, mode 0600, readable by
-#     whoever runs this) and is piped in via stdin.
+#   - The Gluetun API key comes from $GLUETUN_API_KEY, or the GLUETUN_API_KEY
+#     line of /opt/mediaserver/.env (mode 0600, so run this as its owner),
+#     and is piped in via stdin.
 #   - The Deluge daemon password is read inside the container from /config/auth,
 #     the same way the deluge-* helper scripts do it.
 # Inside the containers they do become arguments (wget --header in gluetun,
@@ -16,28 +16,28 @@ set -euo pipefail
 
 GLUETUN_CONTAINER="${GLUETUN_CONTAINER:-gluetun}"
 DELUGE_CONTAINER="${DELUGE_CONTAINER:-deluge}"
-GLUETUN_API_KEY_FILE="${GLUETUN_API_KEY_FILE:-/etc/mediaserver/gluetun-api-key}"
+ENV_FILE="${MEDIASERVER_ENV_FILE:-/opt/mediaserver/.env}"
 
 api_key="${GLUETUN_API_KEY:-}"
-if [ -z "$api_key" ] && [ -e "$GLUETUN_API_KEY_FILE" ]; then
-    if ! [ -r "$GLUETUN_API_KEY_FILE" ]; then
-        echo "Error: cannot read $GLUETUN_API_KEY_FILE as $(id -un)." >&2
-        echo "Make it yours (sudo chown \"\$USER\" $GLUETUN_API_KEY_FILE)," \
-             "or set GLUETUN_API_KEY." >&2
+if [ -z "$api_key" ] && [ -e "$ENV_FILE" ]; then
+    if ! [ -r "$ENV_FILE" ]; then
+        echo "Error: cannot read $ENV_FILE as $(id -un)." >&2
+        echo "Run this as the file's owner, or set GLUETUN_API_KEY." >&2
         exit 1
     fi
-    # Only the surrounding whitespace (the trailing newline) is dropped: the
-    # key is the GLUETUN_API_KEY value in /opt/mediaserver/.env, which may
-    # hold spaces.
-    api_key=$(<"$GLUETUN_API_KEY_FILE")
-    api_key="${api_key#"${api_key%%[![:space:]]*}"}"
-    api_key="${api_key%"${api_key##*[![:space:]]}"}"
+    # The last assignment wins, as in compose. One pair of surrounding quotes
+    # is dropped and nothing is expanded: keep the value a plain or
+    # 'single-quoted' literal.
+    line=$(grep '^GLUETUN_API_KEY=' "$ENV_FILE" | tail -n 1 || true)
+    api_key="${line#GLUETUN_API_KEY=}"
+    case "$api_key" in
+        \'*\' | \"*\") api_key="${api_key:1:-1}" ;;
+    esac
 fi
 
 if [ -z "$api_key" ]; then
     echo "Error: no Gluetun API key found." >&2
-    echo "Set GLUETUN_API_KEY, or write it to $GLUETUN_API_KEY_FILE" \
-         "(see docs/operations.md, update-deluge-port)." >&2
+    echo "Set GLUETUN_API_KEY in $ENV_FILE or in the environment." >&2
     exit 1
 fi
 

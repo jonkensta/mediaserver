@@ -166,17 +166,6 @@ Authelia refuses to start on any config error, so a mistake fails loudly.
   from those apps' repos. Compose reads them as `env_file`s, so they must
   exist (empty is enough at first) before `./deploy` validates the compose
   file.
-- The Gluetun API key for `update-deluge-port` (the same value as
-  `GLUETUN_API_KEY`). The script runs as you, so the file is yours, mode
-  0600. The prompt does not echo the key, and it never lands on a command
-  line:
-
-  ```bash
-  sudo -v
-  bash -c 'read -rsp "Gluetun API key: " key && printf "%s\n" "$key"' \
-    | sudo install -D -o "$USER" -m 600 /dev/stdin /etc/mediaserver/gluetun-api-key
-  ```
-
 - NUT's `upsd.users` and `upsmon.conf`, which hold the upsd password (see
   [docs/power.md](docs/power.md#a-fresh-host)).
 

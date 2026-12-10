@@ -92,13 +92,10 @@ PIA changes the forwarded port on every VPN reconnect and **nothing
 schedules this script**, so run it after a reconnect, or Deluge keeps
 announcing a dead port.
 
-- The Gluetun API key comes from `$GLUETUN_API_KEY`, or the file named by
-  `$GLUETUN_API_KEY_FILE` (default `/etc/mediaserver/gluetun-api-key`, mode
-  0600, **owned by the user who runs the script**: it says so if it cannot
-  read the file). Only the whitespace around the key is dropped. It is the
-  same value as `GLUETUN_API_KEY` in `/opt/mediaserver/.env`; if you rotate
-  it, change both and recreate gluetun (see
-  [deploy.md](deploy.md#changing-a-secret)).
+- The Gluetun API key comes from `$GLUETUN_API_KEY`, or the
+  `GLUETUN_API_KEY` line of `/opt/mediaserver/.env` (mode 0600, so run the
+  script as that file's owner: it says so if it cannot read the file). The
+  value must be a plain or `'single-quoted'` literal.
 - The Deluge daemon password is read inside the container from
   `/config/auth`.
 - Neither is on the script's command line or the `docker` commands it

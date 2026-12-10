@@ -1,4 +1,4 @@
-"""update-deluge-port reads the Gluetun API key from its file correctly.
+"""update-deluge-port reads the Gluetun API key from the compose .env.
 
 docker is a PATH shim: `docker exec -i gluetun ...` records the key it is
 fed on stdin and answers with a forwarded port; the deluge exec succeeds.
@@ -33,7 +33,7 @@ def env(tmp_path):
     shim.chmod(0o755)
     e = {k: v for k, v in os.environ.items() if not k.startswith("GLUETUN_")}
     e.update(PATH=f"{bin_dir}:{os.environ['PATH']}",
-             GLUETUN_API_KEY_FILE=str(tmp_path / "gluetun-api-key"),
+             MEDIASERVER_ENV_FILE=str(tmp_path / ".env"),
              SHIM_KEY_OUT=str(tmp_path / "key-seen"))
     return e
 
@@ -43,27 +43,34 @@ def run(env):
     return proc.returncode, proc.stdout + proc.stderr
 
 
-def test_key_keeps_inner_spaces_and_drops_the_newline(env):
-    Path(env["GLUETUN_API_KEY_FILE"]).write_text("  my key with spaces\n")
+@pytest.mark.parametrize("line", ["GLUETUN_API_KEY='my key with spaces'",
+                                  'GLUETUN_API_KEY="my key with spaces"',
+                                  "GLUETUN_API_KEY=my key with spaces"])
+def test_key_is_read_from_the_env_file(env, line):
+    Path(env["MEDIASERVER_ENV_FILE"]).write_text(f"OTHER=x\nGLUETUN_API_KEY=old\n{line}\n")
     rc, out = run(env)
     assert rc == 0, out
     assert Path(env["SHIM_KEY_OUT"]).read_text() == "my key with spaces\n"
     assert "my key" not in out
 
 
-def test_unreadable_key_file_says_so(env):
+def test_unreadable_env_file_says_so(env):
     if os.geteuid() == 0:
         pytest.skip("root reads everything")
-    key = Path(env["GLUETUN_API_KEY_FILE"])
-    key.write_text("k\n")
-    key.chmod(0)
+    env_file = Path(env["MEDIASERVER_ENV_FILE"])
+    env_file.write_text("GLUETUN_API_KEY=k\n")
+    env_file.chmod(0)
     rc, out = run(env)
     assert rc == 1
-    assert f"cannot read {key}" in out
+    assert f"cannot read {env_file}" in out
     assert not Path(env["SHIM_KEY_OUT"]).exists()
 
 
 def test_missing_key_is_reported(env):
+    rc, out = run(env)
+    assert rc == 1
+    assert "no Gluetun API key found" in out
+    Path(env["MEDIASERVER_ENV_FILE"]).write_text("OTHER=x\n")
     rc, out = run(env)
     assert rc == 1
     assert "no Gluetun API key found" in out
